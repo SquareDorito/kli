@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Sliders,
   Server,
+  CheckSquare,
 } from 'lucide-react';
 
 export default function CommandPalette({
@@ -28,6 +29,7 @@ export default function CommandPalette({
   onToggleGitDiff,
   onToggleUsageHistory,
   onToggleLocalServers,
+  onToggleTasks,
   onOpenMessaging,
   onOpenSettings,
   onSendSlashCommand,
@@ -76,6 +78,14 @@ export default function CommandPalette({
         hint: 'Send prompt to another worker',
         icon: MessageSquare,
         run: () => onOpenMessaging(),
+      },
+      {
+        id: 'act-tasks',
+        group: 'Actions',
+        title: 'Toggle Shared Tasks & Plans Drawer',
+        hint: 'View & assign MCP-synced tasks',
+        icon: CheckSquare,
+        run: () => onToggleTasks?.(),
       },
       {
         id: 'act-local-servers',

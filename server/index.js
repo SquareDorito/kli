@@ -36,7 +36,21 @@ import {
   killLocalServer,
   adoptExternalTmuxSession,
   killExternalTmuxSession,
+  captureSessionPane,
 } from './tmuxManager.js';
+import {
+  listTasks,
+  createTask,
+  updateTask,
+  deleteTask,
+} from './tasks.js';
+import {
+  discoverProjectDevServers,
+  startProjectDevServer,
+  stopProjectDevServer,
+  restartProjectDevServer,
+  moveProjectDevServer,
+} from './devServers.js';
 import {
   AUTH_COOKIE_NAME,
   getAuthCookieValue,
@@ -78,6 +92,67 @@ app.post('/api/auth/logout', (_req, res) => {
   );
   res.json({ ok: true });
 });
+
+// Short project navigator: /go/:slug and http://<project>.localhost:3001
+async function resolveGoRedirect(slugRaw, req, res) {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const needle = norm(slugRaw);
+  const projects = await listProjects();
+  const data = await discoverProjectDevServers(projects);
+  const host = (req.hostname || 'localhost').replace(/^[^.]+\.localhost$/i, 'localhost');
+
+  if (!needle) {
+    const items = (data.projects || [])
+      .map((p) => {
+        const srv = p.runningServers?.[0];
+        const link = srv
+          ? `<a href="http://${host}:${srv.port}" style="color:#00ffff">:${srv.port}</a>`
+          : '<span style="color:#808080">stopped</span>';
+        return `<li style="margin:6px 0"><strong>${p.projectName}</strong> — ${link} <span style="color:#808080">(/go/${encodeURIComponent(p.rawName)})</span></li>`;
+      })
+      .join('');
+    return res.send(
+      `<!doctype html><body style="background:#1c1c1c;color:#eee;font-family:system-ui;padding:24px"><h3>KLI Local Projects</h3><ul>${items}</ul><p><a href="/" style="color:#00ffff">Open KLI</a></p></body>`
+    );
+  }
+
+  const candidates = data.projects || [];
+  const match =
+    candidates.find((p) => norm(p.projectName) === needle || norm(p.rawName) === needle) ||
+    candidates.find((p) => norm(p.projectName).startsWith(needle) || norm(p.rawName).startsWith(needle)) ||
+    candidates.find((p) => norm(p.projectName).includes(needle) || norm(p.rawName).includes(needle));
+
+  if (!match) {
+    return res
+      .status(404)
+      .send(
+        `<!doctype html><body style="background:#1c1c1c;color:#eee;font-family:system-ui;padding:24px"><h3>No KLI project matching "${slugRaw}"</h3><p><a href="/go" style="color:#00ffff">View all projects</a> · <a href="/" style="color:#00ffff">Open KLI</a></p></body>`
+      );
+  }
+
+  const running = match.runningServers?.[0];
+  if (running?.port) {
+    return res.redirect(302, `http://${host}:${running.port}`);
+  }
+
+  return res
+    .status(200)
+    .send(
+      `<!doctype html><body style="background:#1c1c1c;color:#eee;font-family:system-ui;padding:24px"><h3>${match.projectName} is not running</h3><p>Open <a href="/" style="color:#00ffff">KLI → Local Servers</a> to start <code>npm run dev</code> on an auto-allocated port.</p></body>`
+    );
+}
+
+app.use((req, res, next) => {
+  const hostHeader = String(req.headers.host || '').split(':')[0];
+  const subMatch = hostHeader.match(/^([a-z0-9-]+)\.localhost$/i);
+  if (subMatch && req.method === 'GET' && !req.path.startsWith('/api')) {
+    return resolveGoRedirect(subMatch[1], req, res).catch(next);
+  }
+  next();
+});
+
+app.get('/go', (req, res, next) => resolveGoRedirect('', req, res).catch(next));
+app.get('/go/:slug', (req, res, next) => resolveGoRedirect(req.params.slug, req, res).catch(next));
 
 app.use('/api', (req, res, next) => {
   if (req.path === '/health' || req.path.startsWith('/auth/')) {
@@ -240,8 +315,27 @@ app.patch('/api/sessions/:tmuxName', async (req, res) => {
 
 app.delete('/api/sessions/:tmuxName', async (req, res) => {
   try {
+    const caller = req.query.callerSession || req.headers['x-kli-caller-session'] || '';
+    const force = req.query.force === '1' || req.query.force === 'true';
+    if (caller && caller === req.params.tmuxName && !force) {
+      return res.status(400).json({
+        error: 'Refusing to kill caller own tmux session without force=true',
+      });
+    }
     const result = await killTmuxSession(req.params.tmuxName);
     res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/sessions/:tmuxName/output', async (req, res) => {
+  try {
+    const lines = Number(req.query.lines || 120);
+    const paneId = req.query.paneId ? String(req.query.paneId) : null;
+    const preferAgy = req.query.preferAgy !== '0' && req.query.preferAgy !== 'false';
+    const data = await captureSessionPane(req.params.tmuxName, { lines, paneId, preferAgy });
+    res.json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -382,6 +476,106 @@ app.post('/api/servers/kill-tmux', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Per-Project Dev Server & Auto-Port Manager
+app.get('/api/dev-servers', async (_req, res) => {
+  try {
+    const projects = await listProjects();
+    const data = await discoverProjectDevServers(projects);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/dev-servers/:projectId/start', async (req, res) => {
+  try {
+    const proj = getProjectById(req.params.projectId);
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    const { port, command } = req.body || {};
+    const result = await startProjectDevServer(proj, { port, command });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/dev-servers/:projectId/restart', async (req, res) => {
+  try {
+    const proj = getProjectById(req.params.projectId);
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    const { port, command } = req.body || {};
+    const result = await restartProjectDevServer(proj, { port, command });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/dev-servers/:projectId/move', async (req, res) => {
+  try {
+    const proj = getProjectById(req.params.projectId);
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    const { newPort, fromPid, fromTmuxName, command } = req.body || {};
+    const result = await moveProjectDevServer(proj, { newPort, fromPid, fromTmuxName, command });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/dev-servers/:projectId/stop', async (req, res) => {
+  try {
+    const proj = getProjectById(req.params.projectId);
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    const result = await stopProjectDevServer(proj);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Shared Tasks & Plans Board
+app.get('/api/tasks', (req, res) => {
+  try {
+    const projectId = req.query.projectId ? String(req.query.projectId) : null;
+    const status = req.query.status ? String(req.query.status) : null;
+    const tasks = listTasks({ projectId, status });
+    res.json({ tasks });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tasks', (req, res) => {
+  try {
+    const task = createTask(req.body || {});
+    broadcastEvent({ type: 'tasks-updated', task });
+    res.status(201).json({ task });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/tasks/:id', (req, res) => {
+  try {
+    const task = updateTask(req.params.id, req.body || {});
+    broadcastEvent({ type: 'tasks-updated', task });
+    res.json({ task });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  try {
+    const result = deleteTask(req.params.id);
+    broadcastEvent({ type: 'tasks-updated', deletedId: req.params.id });
+    res.json(result);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
   }
 });
 

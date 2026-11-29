@@ -58,19 +58,32 @@ function loadState() {
         rawSessions[key].status = 'grey';
       }
     }
+    const loadedQuotas = {
+      fiveHourPct: null,
+      fiveHourResetText: null,
+      dailyPct: null,
+      dailyResetText: null,
+      weeklyPct: null,
+      weeklyResetText: null,
+      updatedAt: 0,
+      ...(parsed.parsedQuotas || {}),
+    };
+    const validResetRe =
+      /^(?:(?:\d+\s*[dhm]\s*){1,3}|\d{1,2}:\d{2}\s*(?:am|pm)?|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?)$/i;
+    for (const [pctKey, resetKey] of [
+      ['fiveHourPct', 'fiveHourResetText'],
+      ['dailyPct', 'dailyResetText'],
+      ['weeklyPct', 'weeklyResetText'],
+    ]) {
+      if (loadedQuotas[resetKey] && !validResetRe.test(String(loadedQuotas[resetKey]).trim())) {
+        loadedQuotas[pctKey] = null;
+        loadedQuotas[resetKey] = null;
+      }
+    }
     return {
       config: { ...DEFAULT_CONFIG, ...(parsed.config || {}) },
       events: Array.isArray(parsed.events) ? parsed.events : [],
-      parsedQuotas: {
-        fiveHourPct: null,
-        fiveHourResetText: null,
-        dailyPct: null,
-        dailyResetText: null,
-        weeklyPct: null,
-        weeklyResetText: null,
-        updatedAt: 0,
-        ...(parsed.parsedQuotas || {}),
-      },
+      parsedQuotas: loadedQuotas,
       sessions: rawSessions,
     };
   } catch {
@@ -172,10 +185,12 @@ class UsageTracker extends EventEmitter {
     const cfg = this.state.config;
     let changed = false;
 
-    // Maintain a 2.5KB rolling window for multi-line /usage output
+    // Maintain a 2.5KB rolling window for multi-line /usage output (output only)
     const prevBuf = this._recentBuffers.get(tmuxName) || '';
-    const rolling = (prevBuf + clean).slice(-2500);
-    this._recentBuffers.set(tmuxName, rolling);
+    const rolling = direction === 'output' ? (prevBuf + clean).slice(-2500) : prevBuf;
+    if (direction === 'output') {
+      this._recentBuffers.set(tmuxName, rolling);
+    }
 
     // 1. Deduce Context % from status lines or /usage
     const ctxPctMatch = clean.match(
@@ -210,57 +225,60 @@ class UsageTracker extends EventEmitter {
       }
     }
 
-    // 3. Deduce 5-hour / session quota from /usage output
-    const fiveHrMatch = rolling.match(
-      /(?:5[\s-]*h(?:our|r)?|current\s+session|session\s+limit)[\s\S]{0,120}?(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:used|remaining|left))?/i
-    );
-    if (fiveHrMatch) {
-      let pct = parseFloat(fiveHrMatch[1]);
-      if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
-        if (/remaining|left/i.test(fiveHrMatch[0])) pct = Math.max(0, 100 - pct);
-        const resetMatch = rolling
-          .slice(rolling.lastIndexOf(fiveHrMatch[0]))
-          .match(/resets?\s+(?:in\s+)?([0-9hm:\s]+(?:am|pm)?)/i);
-        this.state.parsedQuotas.fiveHourPct = Math.round(pct * 10) / 10;
-        if (resetMatch) this.state.parsedQuotas.fiveHourResetText = resetMatch[1].trim();
-        this.state.parsedQuotas.updatedAt = Date.now();
-        changed = true;
-      }
-    }
+    // 3-4b. Deduce 5-hour / Daily / Weekly quotas strictly from /usage output
+    const RESET_TIME_RE =
+      /resets?\s+(?:in\s+|at\s+)?((?:\d+\s*[dhm](?:\s+|$)){1,3}|\d{1,2}:\d{2}\s*(?:am|pm)?|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?)/i;
 
-    // 4. Deduce Daily / 24h quota from /usage output
-    const dailyMatch = rolling.match(
-      /(?:daily|24[\s-]*h(?:our|r)?)[\s\S]{0,120}?(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:used|remaining|left))?/i
-    );
-    if (dailyMatch) {
-      let pct = parseFloat(dailyMatch[1]);
-      if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
-        if (/remaining|left/i.test(dailyMatch[0])) pct = Math.max(0, 100 - pct);
-        const resetMatch = rolling
-          .slice(rolling.lastIndexOf(dailyMatch[0]))
-          .match(/resets?\s+(?:in\s+)?([a-z0-9hm:\s,]+(?:am|pm)?)/i);
-        this.state.parsedQuotas.dailyPct = Math.round(pct * 10) / 10;
-        if (resetMatch) this.state.parsedQuotas.dailyResetText = resetMatch[1].trim();
-        this.state.parsedQuotas.updatedAt = Date.now();
-        changed = true;
+    if (direction === 'output') {
+      // 3. Deduce 5-hour / session quota from /usage output
+      const fiveHrMatch = rolling.match(
+        /(?:5[\s-]*h(?:our|r)?|current\s+session|session\s+limit)[^\n]{0,60}?(\d{1,3}(?:\.\d+)?)\s*%\s*(used|remaining|left)/i
+      );
+      if (fiveHrMatch) {
+        let pct = parseFloat(fiveHrMatch[1]);
+        if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
+          if (/remaining|left/i.test(fiveHrMatch[2])) pct = Math.max(0, 100 - pct);
+          const tail = rolling.slice(rolling.lastIndexOf(fiveHrMatch[0]), rolling.lastIndexOf(fiveHrMatch[0]) + 140);
+          const resetMatch = tail.match(RESET_TIME_RE);
+          this.state.parsedQuotas.fiveHourPct = Math.round(pct * 10) / 10;
+          if (resetMatch) this.state.parsedQuotas.fiveHourResetText = resetMatch[1].trim();
+          this.state.parsedQuotas.updatedAt = Date.now();
+          changed = true;
+        }
       }
-    }
 
-    // 4b. Deduce Weekly / 7d quota from /usage output
-    const weeklyMatch = rolling.match(
-      /(?:weekly|7[\s-]*d(?:ay|ays)?|all\s+models)[\s\S]{0,120}?(\d{1,3}(?:\.\d+)?)\s*%(?:\s*(?:used|remaining|left))?/i
-    );
-    if (weeklyMatch) {
-      let pct = parseFloat(weeklyMatch[1]);
-      if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
-        if (/remaining|left/i.test(weeklyMatch[0])) pct = Math.max(0, 100 - pct);
-        const resetMatch = rolling
-          .slice(rolling.lastIndexOf(weeklyMatch[0]))
-          .match(/resets?\s+(?:in\s+)?([a-z0-9dhm:\s,]+(?:am|pm)?)/i);
-        this.state.parsedQuotas.weeklyPct = Math.round(pct * 10) / 10;
-        if (resetMatch) this.state.parsedQuotas.weeklyResetText = resetMatch[1].trim();
-        this.state.parsedQuotas.updatedAt = Date.now();
-        changed = true;
+      // 4. Deduce Daily / 24h quota from /usage output
+      const dailyMatch = rolling.match(
+        /(?:daily|24[\s-]*h(?:our|r)?)[^\n]{0,60}?(\d{1,3}(?:\.\d+)?)\s*%\s*(used|remaining|left)/i
+      );
+      if (dailyMatch) {
+        let pct = parseFloat(dailyMatch[1]);
+        if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
+          if (/remaining|left/i.test(dailyMatch[2])) pct = Math.max(0, 100 - pct);
+          const tail = rolling.slice(rolling.lastIndexOf(dailyMatch[0]), rolling.lastIndexOf(dailyMatch[0]) + 140);
+          const resetMatch = tail.match(RESET_TIME_RE);
+          this.state.parsedQuotas.dailyPct = Math.round(pct * 10) / 10;
+          if (resetMatch) this.state.parsedQuotas.dailyResetText = resetMatch[1].trim();
+          this.state.parsedQuotas.updatedAt = Date.now();
+          changed = true;
+        }
+      }
+
+      // 4b. Deduce Weekly / 7d quota from /usage output
+      const weeklyMatch = rolling.match(
+        /(?:weekly|7[\s-]*d(?:ay|ays)?|all\s+models)[^\n]{0,60}?(\d{1,3}(?:\.\d+)?)\s*%\s*(used|remaining|left)/i
+      );
+      if (weeklyMatch) {
+        let pct = parseFloat(weeklyMatch[1]);
+        if (!Number.isNaN(pct) && pct >= 0 && pct <= 100) {
+          if (/remaining|left/i.test(weeklyMatch[2])) pct = Math.max(0, 100 - pct);
+          const tail = rolling.slice(rolling.lastIndexOf(weeklyMatch[0]), rolling.lastIndexOf(weeklyMatch[0]) + 140);
+          const resetMatch = tail.match(RESET_TIME_RE);
+          this.state.parsedQuotas.weeklyPct = Math.round(pct * 10) / 10;
+          if (resetMatch) this.state.parsedQuotas.weeklyResetText = resetMatch[1].trim();
+          this.state.parsedQuotas.updatedAt = Date.now();
+          changed = true;
+        }
       }
     }
 

@@ -129,6 +129,44 @@ export default function UsageSettingsModal({
             )}
           </div>
           {authError && <div className="drawer-error">{authError}</div>}
+
+          <div className="form-field" style={{ marginTop: 10 }}>
+            <label>KLI MCP Server (for agy / MCP clients)</label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                readOnly
+                value="node /Users/knoh/data/kli/server/mcp.js"
+                style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}
+              />
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ whiteSpace: 'nowrap', fontSize: 11 }}
+                onClick={async () => {
+                  const snippet = JSON.stringify(
+                    {
+                      mcpServers: {
+                        kli: {
+                          command: 'node',
+                          args: ['/Users/knoh/data/kli/server/mcp.js'],
+                        },
+                      },
+                    },
+                    null,
+                    2
+                  );
+                  try {
+                    await navigator.clipboard.writeText(snippet);
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                Copy JSON
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="modal-footer">

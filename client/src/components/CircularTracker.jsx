@@ -35,12 +35,13 @@ export default function CircularTracker({
     };
   }
 
+  const Tag = onClick ? 'button' : 'div';
+
   return (
-    <button
-      type="button"
+    <Tag
+      {...(onClick ? { type: 'button', onClick } : {})}
       className="tracker-card"
       title={tooltip || `${label}: ${clamped}%`}
-      onClick={onClick}
     >
       <div className="tracker-ring-wrap">
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
@@ -82,6 +83,6 @@ export default function CircularTracker({
         <span className="tracker-label">{label}</span>
         <span className="tracker-sub">{sublabel}</span>
       </div>
-    </button>
+    </Tag>
   );
 }

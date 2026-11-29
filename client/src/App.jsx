@@ -10,6 +10,7 @@ import CommandPalette from './components/CommandPalette.jsx';
 import GitDiffDrawer from './components/GitDiffDrawer.jsx';
 import UsageHistoryDrawer from './components/UsageHistoryDrawer.jsx';
 import LocalServersDrawer from './components/LocalServersDrawer.jsx';
+import TasksDrawer from './components/TasksDrawer.jsx';
 import WorkerMessagingModal from './components/WorkerMessagingModal.jsx';
 import FilePreviewModal from './components/FilePreviewModal.jsx';
 import AuthGateModal from './components/AuthGateModal.jsx';
@@ -50,6 +51,8 @@ export default function App() {
   const [showGitDiff, setShowGitDiff] = useState(false);
   const [showUsageHistory, setShowUsageHistory] = useState(false);
   const [showLocalServers, setShowLocalServers] = useState(false);
+  const [showTasks, setShowTasks] = useState(false);
+  const [tasksRefreshToken, setTasksRefreshToken] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showMessaging, setShowMessaging] = useState(false);
   const [filePreviewTarget, setFilePreviewTarget] = useState(null);
@@ -252,6 +255,12 @@ export default function App() {
           setShowLocalServers(false);
           return;
         }
+        if (showTasks) {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowTasks(false);
+          return;
+        }
       }
 
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
@@ -361,6 +370,8 @@ export default function App() {
             }
           } else if (msg.type === 'worker-message' && msg.entry) {
             showToast(`Message: ${msg.entry.fromLabel} → ${msg.entry.toLabel}`);
+          } else if (msg.type === 'tasks-updated') {
+            setTasksRefreshToken((n) => n + 1);
           }
         } catch {
           // ignore
@@ -690,6 +701,7 @@ export default function App() {
         showGitDiff={showGitDiff}
         showUsageHistory={showUsageHistory}
         showLocalServers={showLocalServers}
+        showTasks={showTasks}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
         onToggleTheme={toggleTheme}
         onToggleAutocompact={handleToggleAutocompact}
@@ -699,16 +711,25 @@ export default function App() {
           setShowGitDiff((v) => !v);
           setShowUsageHistory(false);
           setShowLocalServers(false);
+          setShowTasks(false);
         }}
         onToggleUsageHistory={() => {
           setShowUsageHistory((v) => !v);
           setShowGitDiff(false);
           setShowLocalServers(false);
+          setShowTasks(false);
         }}
         onToggleLocalServers={() => {
           setShowLocalServers((v) => !v);
           setShowGitDiff(false);
           setShowUsageHistory(false);
+          setShowTasks(false);
+        }}
+        onToggleTasks={() => {
+          setShowTasks((v) => !v);
+          setShowGitDiff(false);
+          setShowUsageHistory(false);
+          setShowLocalServers(false);
         }}
         onOpenMessaging={() => setShowMessaging(true)}
         onOpenPalette={() => setShowPalette(true)}
@@ -817,6 +838,20 @@ export default function App() {
           }}
           onToast={showToast}
         />
+
+        <TasksDrawer
+          open={showTasks}
+          projects={projects}
+          activeProjectId={selectedProjectId}
+          activeSession={activeSession}
+          refreshToken={tasksRefreshToken}
+          onClose={() => setShowTasks(false)}
+          onSendToActiveWorker={(promptText) => {
+            handleSendSlashCommand(promptText);
+            showToast('Sent task to active worker');
+          }}
+          onToast={showToast}
+        />
       </div>
 
       {showNewSession && (
@@ -874,6 +909,13 @@ export default function App() {
           setShowLocalServers((v) => !v);
           setShowGitDiff(false);
           setShowUsageHistory(false);
+          setShowTasks(false);
+        }}
+        onToggleTasks={() => {
+          setShowTasks((v) => !v);
+          setShowGitDiff(false);
+          setShowUsageHistory(false);
+          setShowLocalServers(false);
         }}
         onOpenMessaging={() => setShowMessaging(true)}
         onOpenSettings={() => setShowUsageSettings(true)}

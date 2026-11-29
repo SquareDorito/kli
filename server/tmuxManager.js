@@ -189,9 +189,14 @@ async function buildLaunchCommand({
   sandbox = false,
   continueLast = false,
   initialPrompt = '',
+  customCommand = '',
 } = {}) {
+  const userShell = process.env.SHELL || '/bin/zsh';
   if (kind === 'shell') {
-    return process.env.SHELL || '/bin/zsh';
+    return userShell;
+  }
+  if (kind === 'server' && customCommand) {
+    return `${userShell} -lc ${shellQuote(`${customCommand}; echo ""; echo "[dev server exited — press Enter for shell]"; exec ${userShell}`)}`;
   }
   const envInfo = await checkEnvironment();
   const agyBin = envInfo.agy || 'agy';
@@ -216,7 +221,6 @@ async function buildLaunchCommand({
   }
   // Keep pane alive in an interactive shell if agy exits so the user can inspect output or relaunch
   const agyLine = args.map(shellQuote).join(' ');
-  const userShell = process.env.SHELL || '/bin/zsh';
   return `${userShell} -lc ${shellQuote(`${agyLine}; echo ""; echo "[agy exited — press Enter for shell or run agy again]"; exec ${userShell}`)}`;
 }
 
@@ -232,7 +236,15 @@ export async function createTmuxSession({
   sandbox = false,
   continueLast = false,
   initialPrompt = '',
+  customCommand = '',
+  port = null,
 }) {
+  const maxWorkers = Number(process.env.KLI_MAX_WORKERS || 16);
+  const currentSessions = await listTmuxSessions();
+  if (Number.isFinite(maxWorkers) && maxWorkers > 0 && currentSessions.length >= maxWorkers) {
+    throw new Error(`Worker limit reached (${currentSessions.length}/${maxWorkers}). Kill an unused worker or raise KLI_MAX_WORKERS.`);
+  }
+
   const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : process.cwd();
   const baseSlug = slugify(label || projectName || path.basename(cwd));
   const suffix = crypto.randomBytes(2).toString('hex');
@@ -246,6 +258,7 @@ export async function createTmuxSession({
     sandbox,
     continueLast,
     initialPrompt,
+    customCommand,
   });
 
   // Create detached tmux session with our Claude Code-styled config
@@ -309,6 +322,8 @@ export async function createTmuxSession({
     mode: mode || 'auto',
     effort: effort || 'medium',
     sandbox: Boolean(sandbox),
+    ...(customCommand ? { customCommand } : {}),
+    ...(port ? { port: Number(port) } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -504,6 +519,28 @@ async function resolveTargetPane(tmuxName, preferAgy = false) {
     // fallback to session target
   }
   return tmuxName;
+}
+
+export async function captureSessionPane(
+  tmuxName,
+  { lines = 120, paneId = null, preferAgy = true } = {}
+) {
+  if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
+    throw new Error('Invalid tmux session name');
+  }
+  const boundedLines = Math.max(10, Math.min(500, Number(lines) || 120));
+  const target = paneId || (await resolveTargetPane(tmuxName, preferAgy));
+  const { stdout } = await execFileAsync(
+    'tmux',
+    ['capture-pane', '-p', '-t', target, '-S', `-${boundedLines}`],
+    { timeout: 3000, maxBuffer: 2 * 1024 * 1024 }
+  );
+  return {
+    tmuxName,
+    target,
+    lines: boundedLines,
+    output: stdout,
+  };
 }
 
 export async function sendKeysToSession(

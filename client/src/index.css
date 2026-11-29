@@ -198,7 +198,7 @@ textarea {
   transition: background 0.15s ease;
 }
 
-.tracker-card:hover {
+button.tracker-card:hover {
   background: var(--bg-surface-hover);
 }
 
@@ -2089,4 +2089,18 @@ textarea {
     font-size: 10px;
     padding: 0 8px;
   }
+}
+
+.task-select {
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 11px;
+  outline: none;
+}
+
+.server-card.task-done {
+  opacity: 0.6;
 }

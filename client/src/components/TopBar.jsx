@@ -8,6 +8,7 @@ import {
   BarChart3,
   Server,
   Menu,
+  CheckSquare,
 } from 'lucide-react';
 import CircularTracker from './CircularTracker.jsx';
 
@@ -35,6 +36,7 @@ export default function TopBar({
   showGitDiff,
   showUsageHistory,
   showLocalServers,
+  showTasks,
   onToggleMobileSidebar,
   onToggleTheme,
   onToggleAutocompact,
@@ -43,6 +45,7 @@ export default function TopBar({
   onToggleGitDiff,
   onToggleUsageHistory,
   onToggleLocalServers,
+  onToggleTasks,
   onOpenMessaging,
   onOpenPalette,
   onOpenSettings,
@@ -95,7 +98,6 @@ export default function TopBar({
           pct={ctxPct}
           thresholdPct={cfg.autocompactEnabled ? cfg.autocompactThresholdPct : null}
           tooltip={`Context window (${activeSessUsage?.source || 'estimated'}). Dot marks autocompact threshold (${cfg.autocompactThresholdPct}%).`}
-          onClick={onOpenSettings}
         />
 
         <CircularTracker
@@ -103,7 +105,6 @@ export default function TopBar({
           sublabel={`resets ${fiveHourReset}`}
           pct={fiveHourPct}
           tooltip={`Rolling 5-hour quota (${usage?.fiveHour?.source || 'estimated'} — run /usage in agy to sync).`}
-          onClick={onOpenSettings}
         />
 
         <CircularTracker
@@ -111,7 +112,6 @@ export default function TopBar({
           sublabel={weeklySub}
           pct={weeklyPct}
           tooltip={`Weekly quota (${usage?.weekly?.source || 'estimated'} — run /usage in agy to sync).`}
-          onClick={onOpenSettings}
         />
 
         <div className="autocompact-group">
@@ -130,6 +130,14 @@ export default function TopBar({
       </div>
 
       <div className="topbar-actions">
+        <button
+          type="button"
+          className={`icon-btn ${showTasks ? 'active' : ''}`}
+          onClick={onToggleTasks}
+          title="Shared Tasks & Plans (MCP Synced)"
+        >
+          <CheckSquare size={15} />
+        </button>
         <button
           type="button"
           className={`icon-btn ${showLocalServers ? 'active' : ''}`}

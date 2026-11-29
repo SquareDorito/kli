@@ -11,6 +11,9 @@ import {
   FolderOpen,
   Terminal,
   Download,
+  Play,
+  RotateCw,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 function shortPath(p) {
@@ -27,6 +30,7 @@ export default function LocalServersDrawer({
   onToast,
 }) {
   const [data, setData] = useState({ servers: [], externalTmux: [], kliPid: null });
+  const [projectDevs, setProjectDevs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [filter, setFilter] = useState('all'); // 'all' | 'kli' | 'tmux' | 'standalone'
@@ -38,14 +42,21 @@ export default function LocalServersDrawer({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/servers');
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to inspect local servers');
+      const [srvRes, devRes] = await Promise.all([
+        fetch('/api/servers'),
+        fetch('/api/dev-servers'),
+      ]);
+      const json = await srvRes.json();
+      if (!srvRes.ok) throw new Error(json.error || 'Failed to inspect local servers');
       setData({
         servers: json.servers || [],
         externalTmux: json.externalTmux || [],
         kliPid: json.kliPid || null,
       });
+      if (devRes.ok) {
+        const devJson = await devRes.json();
+        setProjectDevs(devJson.projects || []);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -152,6 +163,53 @@ export default function LocalServersDrawer({
     }
   };
 
+  const handleProjectDevAction = async (proj, action, extra = {}) => {
+    setBusyKey(`dev-${action}-${proj.projectId}`);
+    try {
+      const res = await fetch(
+        `/api/dev-servers/${encodeURIComponent(proj.projectId)}/${action}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(extra),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Failed to ${action} dev server`);
+      if (action === 'start' || action === 'restart' || action === 'move') {
+        onToast?.(
+          `${proj.projectName}: ${action}ed${json.port ? ` on :${json.port}` : ''}`
+        );
+        if (json.session?.tmuxName) {
+          await onAdoptedSession?.(json.session.tmuxName);
+        }
+      } else {
+        onToast?.(`Stopped ${proj.projectName} dev server`);
+      }
+      setTimeout(loadServers, 600);
+    } catch (err) {
+      onToast?.(err.message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleMovePortPrompt = async (proj) => {
+    const currentPort = proj.runningServers?.[0]?.port || proj.preferredPort || '';
+    const input = window.prompt(
+      `Move ${proj.projectName} dev server to a new port (leave blank to auto-allocate next free port):`,
+      currentPort ? String(currentPort) : ''
+    );
+    if (input === null) return;
+    const trimmed = input.trim();
+    const newPort = trimmed ? Number(trimmed) : null;
+    if (trimmed && (!Number.isInteger(newPort) || newPort < 1024 || newPort >= 49152)) {
+      onToast?.('Enter a valid port between 1024 and 49151');
+      return;
+    }
+    await handleProjectDevAction(proj, 'move', { newPort });
+  };
+
   const copyAttachCmd = async (tmuxName) => {
     const cmd = `tmux attach -t ${tmuxName}`;
     try {
@@ -233,6 +291,123 @@ export default function LocalServersDrawer({
 
       <div className="drawer-body">
         {error && <div className="drawer-error">{error}</div>}
+
+        {projectDevs.length > 0 && (
+          <div className="drawer-section" style={{ marginBottom: 14 }}>
+            <div className="drawer-section-title">
+              Project Dev Servers (Auto-Port · npm run dev)
+            </div>
+            <div className="servers-list">
+              {projectDevs
+                .filter((p) => {
+                  const q = query.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    p.projectName.toLowerCase().includes(q) ||
+                    (p.framework || '').toLowerCase().includes(q) ||
+                    (p.runningServers || []).some((s) => String(s.port).includes(q))
+                  );
+                })
+                .map((proj) => {
+                  const running = proj.runningServers || [];
+                  const isRunning = running.length > 0;
+                  const firstSrv = running[0] || null;
+                  return (
+                    <div key={proj.projectId} className="server-card">
+                      <div className="server-card-top">
+                        <span className="server-cmd">{proj.projectName}</span>
+                        {proj.framework && (
+                          <span className="server-source-pill standalone">{proj.framework}</span>
+                        )}
+                        {running.map((r) => (
+                          <a
+                            key={r.id}
+                            href={r.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="server-port-link"
+                            title={`Open ${r.url} (${r.sourceType})`}
+                          >
+                            <span>:{r.port}</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        ))}
+                        {!isRunning && proj.preferredPort && (
+                          <span className="server-pid">pref :{proj.preferredPort}</span>
+                        )}
+                      </div>
+                      <div className="server-card-actions">
+                        <span className="server-pid">
+                          {isRunning
+                            ? `${firstSrv.sourceType}${firstSrv.tmuxLabel ? ` · ${firstSrv.tmuxLabel}` : ''}`
+                            : proj.hasDevScript
+                              ? 'npm run dev ready'
+                              : 'no dev script'}
+                        </span>
+                        <div className="server-btn-group">
+                          {!isRunning && proj.hasDevScript && (
+                            <button
+                              type="button"
+                              className="server-action-btn primary"
+                              disabled={busyKey === `dev-start-${proj.projectId}`}
+                              onClick={() => handleProjectDevAction(proj, 'start')}
+                              title="Start npm run dev on an auto-allocated free port in KLI"
+                            >
+                              <Play size={10} />
+                              <span>Start</span>
+                            </button>
+                          )}
+                          {isRunning && (
+                            <>
+                              {firstSrv?.sourceType === 'kli' && firstSrv.tmuxName && (
+                                <button
+                                  type="button"
+                                  className="server-action-btn"
+                                  onClick={() => onFocusSession?.(firstSrv.tmuxName)}
+                                  title="Focus server terminal in KLI"
+                                >
+                                  <ArrowUpRight size={10} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="server-action-btn"
+                                disabled={busyKey === `dev-restart-${proj.projectId}`}
+                                onClick={() => handleProjectDevAction(proj, 'restart')}
+                                title="Restart dev server cleanly in KLI"
+                              >
+                                <RotateCw size={10} />
+                                <span>Restart</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="server-action-btn"
+                                disabled={busyKey === `dev-move-${proj.projectId}`}
+                                onClick={() => handleMovePortPrompt(proj)}
+                                title="Move server to a new port or into KLI"
+                              >
+                                <ArrowRightLeft size={10} />
+                                <span>Move</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="server-action-btn danger"
+                                disabled={busyKey === `dev-stop-${proj.projectId}`}
+                                onClick={() => handleProjectDevAction(proj, 'stop')}
+                                title="Stop dev server"
+                              >
+                                <Square size={10} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
 
         <div className="drawer-section">
           <div className="drawer-section-title">
