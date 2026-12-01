@@ -4,7 +4,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
+
+const execFileAsync = promisify(execFile);
 import {
   listProjects,
   addProject,
@@ -627,6 +631,40 @@ app.patch('/api/usage/config', (req, res) => {
   res.json({ config, snapshot: usageTracker.getSnapshot() });
 });
 
+let quotaPollInFlight = false;
+
+async function refreshQuotaFromAgy() {
+  if (quotaPollInFlight) return { ok: false, skipped: true };
+  quotaPollInFlight = true;
+  try {
+    const env = await checkEnvironment();
+    const agyBin = env.agy || 'agy';
+    const { stdout, stderr } = await execFileAsync(
+      agyBin,
+      ['-p', '/usage', '--print-timeout', '15s'],
+      {
+        timeout: 20000,
+        cwd: os.homedir(),
+        env: { ...process.env },
+      }
+    );
+    const updated = usageTracker.ingestAgyUsageOutput(`${stdout || ''}\n${stderr || ''}`);
+    return { ok: true, updated, snapshot: usageTracker.getSnapshot() };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    quotaPollInFlight = false;
+  }
+}
+
+app.post('/api/usage/refresh', async (_req, res) => {
+  const result = await refreshQuotaFromAgy();
+  if (!result.ok && !result.skipped) {
+    return res.status(500).json(result);
+  }
+  res.json(result);
+});
+
 // Serve production build if present
 const distDir = path.resolve(process.cwd(), 'dist');
 if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
@@ -791,5 +829,15 @@ server.listen(PORT, () => {
       .catch((err) => {
         console.warn('[KLI] Auto-resume failed:', err.message);
       });
+  }
+
+  const quotaPollMs = Number(process.env.KLI_QUOTA_POLL_MS ?? 60_000);
+  if (Number.isFinite(quotaPollMs) && quotaPollMs > 0) {
+    setTimeout(() => {
+      refreshQuotaFromAgy().catch(() => {});
+    }, 2000);
+    setInterval(() => {
+      refreshQuotaFromAgy().catch(() => {});
+    }, quotaPollMs);
   }
 });

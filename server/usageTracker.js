@@ -501,6 +501,101 @@ class UsageTracker extends EventEmitter {
     return this.getSnapshot(tmuxName);
   }
 
+  /**
+   * Parses output from `agy -p "/usage"` and updates 5-hour / weekly / daily quotas.
+   * Example lines:
+   *   Gemini Models          Weekly Limit Remaining     38%   2026-12-03 08:40 EST
+   *   Gemini Models          Five Hour Limit Remaining  100%  2026-12-01 04:37 EST
+   */
+  ingestAgyUsageOutput(rawText) {
+    if (!rawText || typeof rawText !== 'string') return false;
+    const clean = stripAnsi(rawText);
+    const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean);
+    const now = Date.now();
+
+    const formatRelativeReset = (resetMs) => {
+      if (!Number.isFinite(resetMs) || resetMs <= 0) return null;
+      const diffMs = Math.max(0, resetMs - now);
+      const totalMin = Math.ceil(diffMs / 60000);
+      if (totalMin <= 0) return 'now';
+      const d = Math.floor(totalMin / 1440);
+      const h = Math.floor((totalMin % 1440) / 60);
+      const m = totalMin % 60;
+      if (d > 0) return `${d}d ${h}h`;
+      if (h > 0) return `${h}h ${m}m`;
+      return `${m}m`;
+    };
+
+    const parseResetTs = (rawTs) => {
+      const s = String(rawTs || '').trim();
+      if (!s || /^1969-|^1970-/.test(s)) return null;
+      const ms = Date.parse(s);
+      return Number.isFinite(ms) ? ms : null;
+    };
+
+    const parsed = { fiveHour: null, daily: null, weekly: null };
+    const rowRe =
+      /^(.*?)\s+(Five\s+Hour|5[\s-]*h(?:our|r)?|Weekly|7[\s-]*d(?:ay|ays)?|Daily|24[\s-]*h(?:our|r)?)\s+Limit\s+(Remaining|Used)\s+(\d{1,3}(?:\.\d+)?)\s*%(?:\s+(.*))?$/i;
+
+    for (const line of lines) {
+      const m = line.match(rowRe);
+      if (!m) continue;
+      const group = (m[1] || '').trim();
+      const windowRaw = (m[2] || '').toLowerCase();
+      const kind = (m[3] || '').toLowerCase();
+      let pct = parseFloat(m[4]);
+      if (Number.isNaN(pct) || pct < 0 || pct > 100) continue;
+      if (kind === 'remaining') pct = Math.max(0, Math.min(100, 100 - pct));
+      pct = Math.round(pct * 10) / 10;
+
+      const resetAt = parseResetTs(m[5]);
+      const isGemini = /gemini/i.test(group);
+      const key = windowRaw.includes('week') || windowRaw.includes('7')
+        ? 'weekly'
+        : windowRaw.includes('daily') || windowRaw.includes('24')
+          ? 'daily'
+          : 'fiveHour';
+
+      // Prefer Gemini Models rows over secondary model rows (which may be unused / 1969)
+      if (!parsed[key] || (isGemini && !parsed[key].isGemini)) {
+        parsed[key] = { pct, resetAt, isGemini };
+      }
+    }
+
+    let changed = false;
+    if (parsed.fiveHour) {
+      this.state.parsedQuotas.fiveHourPct = parsed.fiveHour.pct;
+      if (parsed.fiveHour.resetAt) {
+        this.state.parsedQuotas.fiveHourResetAt = parsed.fiveHour.resetAt;
+        this.state.parsedQuotas.fiveHourResetText = formatRelativeReset(parsed.fiveHour.resetAt);
+      }
+      changed = true;
+    }
+    if (parsed.daily) {
+      this.state.parsedQuotas.dailyPct = parsed.daily.pct;
+      if (parsed.daily.resetAt) {
+        this.state.parsedQuotas.dailyResetAt = parsed.daily.resetAt;
+        this.state.parsedQuotas.dailyResetText = formatRelativeReset(parsed.daily.resetAt);
+      }
+      changed = true;
+    }
+    if (parsed.weekly) {
+      this.state.parsedQuotas.weeklyPct = parsed.weekly.pct;
+      if (parsed.weekly.resetAt) {
+        this.state.parsedQuotas.weeklyResetAt = parsed.weekly.resetAt;
+        this.state.parsedQuotas.weeklyResetText = formatRelativeReset(parsed.weekly.resetAt);
+      }
+      changed = true;
+    }
+
+    if (changed) {
+      this.state.parsedQuotas.updatedAt = now;
+      this._scheduleSave();
+      this.emit('update', this.getSnapshot());
+    }
+    return changed;
+  }
+
   getSnapshot(activeSessionName = null) {
     const now = Date.now();
     const cfg = this.state.config;

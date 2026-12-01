@@ -692,6 +692,23 @@ button.tracker-card:hover {
   gap: 8px;
 }
 
+.terminal-active-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: default;
+}
+
+.terminal-active-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .terminal-tabs {
   display: flex;
   align-items: center;

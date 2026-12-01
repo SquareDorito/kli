@@ -99,7 +99,6 @@ export default function TerminalPane({
   const [searchQuery, setSearchQuery] = useState('');
   const [editingTab, setEditingTab] = useState(null);
   const [editingLabel, setEditingLabel] = useState('');
-  const [draggedTab, setDraggedTab] = useState(null);
   const [showSnippets, setShowSnippets] = useState(false);
   const [fontSize, setFontSize] = useState(() => {
     try {
@@ -519,101 +518,76 @@ export default function TerminalPane({
   return (
     <main className="main-stage">
       <div className="terminal-tabbar">
-        <div className="terminal-tabs">
-          {sessions.map((sess) => {
-            const isActive = sess.tmuxName === activeSession.tmuxName;
-            const isEditing = editingTab === sess.tmuxName;
-            const trackedStatus = usage?.sessions?.[sess.tmuxName]?.status;
-            const workerStatus =
-              trackedStatus === 'red' || attentionSessions[sess.tmuxName]
-                ? 'red'
-                : trackedStatus === 'blue'
-                ? 'blue'
-                : trackedStatus === 'green'
-                ? 'green'
-                : trackedStatus === 'bg'
-                ? 'bg'
-                : 'grey';
-            return (
-              <div
-                key={sess.tmuxName}
-                draggable={!isEditing}
-                onDragStart={() => setDraggedTab(sess.tmuxName)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  if (draggedTab && draggedTab !== sess.tmuxName) {
-                    onReorderTabs?.(draggedTab, sess.tmuxName);
-                  }
-                  setDraggedTab(null);
-                }}
-                className={`terminal-tab ${isActive ? 'active' : ''}`}
-                onClick={() => onSelectSession(sess.tmuxName)}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setEditingTab(sess.tmuxName);
-                  setEditingLabel(sess.label);
-                }}
-                title="Double-click to rename · Drag to reorder"
-              >
-                <span className={`session-live-dot status-${workerStatus}`} />
-                {isEditing ? (
-                  <input
-                    type="text"
-                    className="tab-rename-input"
-                    autoFocus
-                    value={editingLabel}
-                    onChange={(e) => setEditingLabel(e.target.value)}
-                    onClick={(e) => e.stopPropagation()}
-                    onBlur={() => {
-                      if (editingLabel.trim() && editingLabel.trim() !== sess.label) {
-                        onRenameSession?.(sess.tmuxName, editingLabel.trim());
+        {(() => {
+          const isEditing = editingTab === activeSession.tmuxName;
+          const trackedStatus = usage?.sessions?.[activeSession.tmuxName]?.status;
+          const workerStatus =
+            trackedStatus === 'red' || attentionSessions[activeSession.tmuxName]
+              ? 'red'
+              : trackedStatus === 'blue'
+              ? 'blue'
+              : trackedStatus === 'green'
+              ? 'green'
+              : trackedStatus === 'bg'
+              ? 'bg'
+              : 'grey';
+          const proj = projects.find(
+            (p) =>
+              p.id === activeSession.projectId ||
+              (!activeSession.projectId && p.path === activeSession.projectPath)
+          );
+          const displayLabel = (() => {
+            if (!proj) return activeSession.label;
+            const displayProj = proj.alias || proj.name;
+            if (activeSession.label.startsWith(`${proj.name} `)) {
+              return `${displayProj} ${activeSession.label.slice(proj.name.length + 1)}`;
+            }
+            if (proj.alias && activeSession.label.startsWith(`${proj.alias} `)) {
+              return activeSession.label;
+            }
+            return `${displayProj} ${activeSession.label}`;
+          })();
+
+          return (
+            <div
+              className="terminal-active-title"
+              onDoubleClick={() => {
+                setEditingTab(activeSession.tmuxName);
+                setEditingLabel(activeSession.label);
+              }}
+              title="Double-click to rename active worker"
+            >
+              <span className={`session-live-dot status-${workerStatus}`} />
+              {isEditing ? (
+                <input
+                  type="text"
+                  className="tab-rename-input"
+                  autoFocus
+                  value={editingLabel}
+                  onChange={(e) => setEditingLabel(e.target.value)}
+                  onBlur={() => {
+                    if (editingLabel.trim() && editingLabel.trim() !== activeSession.label) {
+                      onRenameSession?.(activeSession.tmuxName, editingLabel.trim());
+                    }
+                    setEditingTab(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      if (editingLabel.trim() && editingLabel.trim() !== activeSession.label) {
+                        onRenameSession?.(activeSession.tmuxName, editingLabel.trim());
                       }
                       setEditingTab(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        if (editingLabel.trim() && editingLabel.trim() !== sess.label) {
-                          onRenameSession?.(sess.tmuxName, editingLabel.trim());
-                        }
-                        setEditingTab(null);
-                      } else if (e.key === 'Escape') {
-                        setEditingTab(null);
-                      }
-                    }}
-                  />
-                ) : (
-                  <span>
-                    {(() => {
-                      const proj = projects.find(
-                        (p) => p.id === sess.projectId || (!sess.projectId && p.path === sess.projectPath)
-                      );
-                      if (!proj) return sess.label;
-                      const displayProj = proj.alias || proj.name;
-                      if (sess.label.startsWith(`${proj.name} `)) {
-                        return `${displayProj} ${sess.label.slice(proj.name.length + 1)}`;
-                      }
-                      if (proj.alias && sess.label.startsWith(`${proj.alias} `)) {
-                        return sess.label;
-                      }
-                      return `${displayProj} ${sess.label}`;
-                    })()}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="mini-icon-btn danger"
-                  style={{ width: 16, height: 16 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onKillSession(sess.tmuxName);
+                    } else if (e.key === 'Escape') {
+                      setEditingTab(null);
+                    }
                   }}
-                >
-                  <X size={10} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                />
+              ) : (
+                <span className="terminal-active-label">{displayLabel}</span>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="terminal-quick-actions">
           <button
