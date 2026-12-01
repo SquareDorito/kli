@@ -23,6 +23,7 @@ import {
   createTmuxSession,
   renameTmuxSession,
   killTmuxSession,
+  killProjectSessions,
   restartTmuxSession,
   restoreSavedSessions,
   sendKeysToSession,
@@ -211,10 +212,15 @@ app.post('/api/projects', async (req, res) => {
   }
 });
 
-app.delete('/api/projects/:id', (req, res) => {
+app.delete('/api/projects/:id', async (req, res) => {
   try {
+    const proj = getProjectById(req.params.id);
+    const { killedSessions } = await killProjectSessions({
+      projectId: req.params.id,
+      projectPath: proj?.path || null,
+    });
     const result = removeProject(req.params.id);
-    res.json(result);
+    res.json({ ...result, killedSessions });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

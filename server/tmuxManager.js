@@ -364,6 +364,41 @@ export async function killTmuxSession(tmuxName) {
   return { killed: tmuxName };
 }
 
+export async function killProjectSessions({ projectId, projectPath = null } = {}) {
+  if (!projectId && !projectPath) return { killedSessions: [] };
+
+  const matchesProject = (entry) =>
+    (projectId && entry?.projectId === projectId) ||
+    (!entry?.projectId && projectPath && entry?.projectPath === projectPath);
+
+  const [liveSessions, metaAll] = await Promise.all([
+    listTmuxSessions(),
+    Promise.resolve(loadSessionMeta()),
+  ]);
+
+  const targets = new Set();
+  for (const s of liveSessions) {
+    if (matchesProject(s)) targets.add(s.tmuxName);
+  }
+  for (const [tmuxName, meta] of Object.entries(metaAll)) {
+    if (tmuxName.startsWith(SESSION_PREFIX) && matchesProject(meta)) {
+      targets.add(tmuxName);
+    }
+  }
+
+  const killedSessions = [];
+  for (const tmuxName of targets) {
+    try {
+      await killTmuxSession(tmuxName);
+      killedSessions.push(tmuxName);
+    } catch {
+      // ignore individual kill failures
+    }
+  }
+
+  return { killedSessions };
+}
+
 export async function restartTmuxSession(tmuxName) {
   if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Invalid KLI tmux session name');

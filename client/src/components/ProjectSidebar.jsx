@@ -275,7 +275,7 @@ export default function ProjectSidebar({
                   <button
                     type="button"
                     className="mini-icon-btn danger"
-                    title="Remove project from sidebar"
+                    title="Close project and its workers"
                     onClick={() => onDeleteProject(project.id)}
                   >
                     <Trash2 size={12} />

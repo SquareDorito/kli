@@ -511,8 +511,18 @@ export default function App() {
   };
 
   const handleDeleteProject = async (id) => {
-    await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    const killed = Array.isArray(data.killedSessions) ? data.killedSessions : [];
+    if (activeSessionName && killed.includes(activeSessionName)) {
+      setActiveSessionName(null);
+    }
     await refreshAll();
+    if (killed.length > 0) {
+      showToast(`Closed project & ${killed.length} worker${killed.length === 1 ? '' : 's'}`);
+    } else {
+      showToast('Closed project');
+    }
   };
 
   const handleToggleAutocompact = async () => {
