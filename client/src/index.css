@@ -1771,6 +1771,136 @@ button.tracker-card:hover {
 }
 
 /* Local Servers & External Tmux Drawer */
+.icon-btn-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent-danger, #ff5f5f);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.dev-monitor-panel {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.02));
+}
+
+.dev-monitor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.dev-monitor-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.dev-errors-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.dev-error-card {
+  border: 1px solid rgba(255, 95, 95, 0.28);
+  border-radius: 6px;
+  padding: 8px;
+  background: rgba(255, 95, 95, 0.05);
+}
+
+.dev-error-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.dev-error-src {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dev-error-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.dev-error-pill.new {
+  background: rgba(255, 95, 95, 0.2);
+  color: #ff7b7b;
+}
+
+.dev-error-pill.forwarded {
+  background: rgba(95, 215, 135, 0.18);
+  color: #5fd787;
+}
+
+.dev-error-time {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.dev-error-snippet {
+  margin: 0 0 6px 0;
+  padding: 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.dev-error-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.mini-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mini-text-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+}
+
 .servers-drawer {
   width: 390px;
 }

@@ -37,6 +37,7 @@ export default function TopBar({
   showUsageHistory,
   showLocalServers,
   showTasks,
+  devErrorCount = 0,
   onToggleMobileSidebar,
   onToggleTheme,
   onToggleAutocompact,
@@ -141,10 +142,18 @@ export default function TopBar({
         <button
           type="button"
           className={`icon-btn ${showLocalServers ? 'active' : ''}`}
+          style={{ position: 'relative' }}
           onClick={onToggleLocalServers}
-          title="Local Servers, Ports & External Tmux"
+          title={
+            devErrorCount > 0
+              ? `Local Servers & Dev Log Monitor (${devErrorCount} new error${devErrorCount === 1 ? '' : 's'})`
+              : 'Local Servers, Ports & External Tmux'
+          }
         >
           <Server size={15} />
+          {devErrorCount > 0 && (
+            <span className="icon-btn-badge">{devErrorCount > 9 ? '9+' : devErrorCount}</span>
+          )}
         </button>
         <button
           type="button"

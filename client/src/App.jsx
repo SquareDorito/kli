@@ -58,6 +58,12 @@ export default function App() {
   const [filePreviewTarget, setFilePreviewTarget] = useState(null);
   const [attentionSessions, setAttentionSessions] = useState({});
   const [portsBySession, setPortsBySession] = useState({});
+  const [devMonitor, setDevMonitor] = useState({
+    config: { enabled: true, autoForward: true, onlyWhenIdle: true },
+    errors: [],
+    unreadCount: 0,
+    monitoredServers: [],
+  });
   const [tabOrder, setTabOrder] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('kli-worker-order') || '[]');
@@ -377,6 +383,23 @@ export default function App() {
             showToast(
               `Resumed ${msg.resumed.length} worker${msg.resumed.length === 1 ? '' : 's'} from previous session`
             );
+          } else if (msg.type === 'dev-monitor-updated' && msg.state) {
+            setDevMonitor(msg.state);
+          } else if (msg.type === 'dev-server-error' && msg.error) {
+            if (msg.state) setDevMonitor(msg.state);
+            const err = msg.error;
+            if (msg.autoForwarded && err.forwardedToLabel) {
+              showToast(`Dev error (${err.serverLabel}) → forwarded to ${err.forwardedToLabel}`);
+            } else {
+              showToast(`Dev error (${err.serverLabel}): ${(err.headline || '').slice(0, 72)}`);
+            }
+            if (notificationsEnabled && 'Notification' in window && Notification.permission === 'granted') {
+              new Notification(`Dev Server Error · ${err.serverLabel}`, {
+                body: msg.autoForwarded
+                  ? `Forwarded to ${err.forwardedToLabel}: ${err.headline}`
+                  : err.headline,
+              });
+            }
           }
         } catch {
           // ignore
@@ -717,6 +740,7 @@ export default function App() {
         showUsageHistory={showUsageHistory}
         showLocalServers={showLocalServers}
         showTasks={showTasks}
+        devErrorCount={devMonitor.unreadCount || 0}
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
         onToggleTheme={toggleTheme}
         onToggleAutocompact={handleToggleAutocompact}
@@ -843,6 +867,7 @@ export default function App() {
         <LocalServersDrawer
           open={showLocalServers}
           projects={projects}
+          devMonitor={devMonitor}
           onClose={() => setShowLocalServers(false)}
           onFocusSession={(tmuxName) => {
             handleSelectSession(tmuxName);

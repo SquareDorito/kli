@@ -14,6 +14,8 @@ import {
   Play,
   RotateCw,
   ArrowRightLeft,
+  AlertTriangle,
+  Send,
 } from 'lucide-react';
 
 function shortPath(p) {
@@ -24,6 +26,7 @@ function shortPath(p) {
 export default function LocalServersDrawer({
   open,
   projects = [],
+  devMonitor = null,
   onClose,
   onFocusSession,
   onAdoptedSession,
@@ -220,6 +223,53 @@ export default function LocalServersDrawer({
     }
   };
 
+  const updateMonitorConfig = async (patch) => {
+    try {
+      const res = await fetch('/api/dev-monitor/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error('Failed to update monitor config');
+    } catch (err) {
+      onToast?.(err.message);
+    }
+  };
+
+  const handleForwardDevError = async (errEntry) => {
+    setBusyKey(`fwd-${errEntry.id}`);
+    try {
+      const res = await fetch(`/api/dev-monitor/errors/${encodeURIComponent(errEntry.id)}/forward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to forward error');
+      onToast?.(`Forwarded error to ${json.target?.label || 'worker'}`);
+    } catch (err) {
+      onToast?.(err.message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDismissDevError = async (errId) => {
+    try {
+      await fetch(`/api/dev-monitor/errors/${encodeURIComponent(errId)}`, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClearDevErrors = async () => {
+    try {
+      await fetch('/api/dev-monitor/errors', { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+  };
+
   if (!open) return null;
 
   const counts = {
@@ -291,6 +341,101 @@ export default function LocalServersDrawer({
 
       <div className="drawer-body">
         {error && <div className="drawer-error">{error}</div>}
+
+        {devMonitor && (
+          <div className="drawer-section dev-monitor-panel" style={{ marginBottom: 14 }}>
+            <div className="dev-monitor-header">
+              <div className="drawer-section-title" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={12} color={devMonitor.unreadCount > 0 ? 'var(--accent-danger)' : 'var(--accent-primary)'} />
+                <span>Dev Log Monitor</span>
+                <span className="drawer-badge">
+                  {(devMonitor.monitoredServers || []).length} watched
+                </span>
+              </div>
+              {(devMonitor.errors || []).length > 0 && (
+                <button
+                  type="button"
+                  className="mini-text-btn"
+                  onClick={handleClearDevErrors}
+                  title="Clear captured dev server errors"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="dev-monitor-toggles">
+              <label className="servers-sys-toggle" title="Watch KLI-managed dev server panes for runtime/bundler/500 errors">
+                <input
+                  type="checkbox"
+                  checked={Boolean(devMonitor.config?.enabled)}
+                  onChange={(e) => updateMonitorConfig({ enabled: e.target.checked })}
+                />
+                <span>Watch logs</span>
+              </label>
+              <label className="servers-sys-toggle" title="Automatically forward new errors to the project's agy worker">
+                <input
+                  type="checkbox"
+                  checked={Boolean(devMonitor.config?.autoForward)}
+                  disabled={!devMonitor.config?.enabled}
+                  onChange={(e) => updateMonitorConfig({ autoForward: e.target.checked })}
+                />
+                <span>Auto-forward</span>
+              </label>
+              <label className="servers-sys-toggle" title="Only auto-forward when the project's agy worker is idle (not mid-turn)">
+                <input
+                  type="checkbox"
+                  checked={Boolean(devMonitor.config?.onlyWhenIdle)}
+                  disabled={!devMonitor.config?.enabled || !devMonitor.config?.autoForward}
+                  onChange={(e) => updateMonitorConfig({ onlyWhenIdle: e.target.checked })}
+                />
+                <span>Idle only</span>
+              </label>
+            </div>
+
+            {(devMonitor.errors || []).length > 0 && (
+              <div className="dev-errors-list">
+                {devMonitor.errors.slice(0, 12).map((errItem) => (
+                  <div key={errItem.id} className="dev-error-card">
+                    <div className="dev-error-top">
+                      <span className="dev-error-src">{errItem.serverLabel}</span>
+                      <span className={`dev-error-pill ${errItem.forwarded ? 'forwarded' : 'new'}`}>
+                        {errItem.forwarded
+                          ? `Sent → ${errItem.forwardedToLabel || 'worker'}`
+                          : errItem.status === 'worker_busy'
+                            ? 'Worker busy'
+                            : 'New'}
+                      </span>
+                      <span className="dev-error-time">
+                        {new Date(errItem.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </span>
+                    </div>
+                    <pre className="dev-error-snippet">{errItem.snippet}</pre>
+                    <div className="dev-error-actions">
+                      <button
+                        type="button"
+                        className="mini-text-btn"
+                        disabled={busyKey === `fwd-${errItem.id}`}
+                        onClick={() => handleForwardDevError(errItem)}
+                        title="Send this error to the project's agy worker"
+                      >
+                        <Send size={11} />
+                        <span>{errItem.forwarded ? 'Resend to Worker' : 'Send to Worker'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-text-btn"
+                        onClick={() => handleDismissDevError(errItem.id)}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {projectDevs.length > 0 && (
           <div className="drawer-section" style={{ marginBottom: 14 }}>

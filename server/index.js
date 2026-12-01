@@ -67,6 +67,7 @@ import {
 } from './auth.js';
 import { spawnPty } from './ptyBridge.js';
 import { usageTracker } from './usageTracker.js';
+import { devLogMonitor } from './devLogMonitor.js';
 
 const PORT = Number(process.env.PORT || 3001);
 if (!process.env.LANG) process.env.LANG = 'en_US.UTF-8';
@@ -563,6 +564,34 @@ app.post('/api/dev-servers/:projectId/stop', async (req, res) => {
   }
 });
 
+// Dev Server Log Monitor (auto-detect & forward errors to project workers)
+app.get('/api/dev-monitor', (_req, res) => {
+  res.json(devLogMonitor.getState());
+});
+
+app.patch('/api/dev-monitor/config', (req, res) => {
+  const config = devLogMonitor.updateConfig(req.body || {});
+  res.json({ ok: true, config, state: devLogMonitor.getState() });
+});
+
+app.post('/api/dev-monitor/errors/:id/forward', async (req, res) => {
+  try {
+    const targetTmuxName = req.body?.targetTmuxName ? String(req.body.targetTmuxName) : null;
+    const result = await devLogMonitor.forwardError(req.params.id, targetTmuxName);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/dev-monitor/errors', (_req, res) => {
+  res.json({ ok: true, state: devLogMonitor.clearErrors() });
+});
+
+app.delete('/api/dev-monitor/errors/:id', (req, res) => {
+  res.json({ ok: true, state: devLogMonitor.dismissError(req.params.id) });
+});
+
 // Shared Tasks & Plans Board
 app.get('/api/tasks', (req, res) => {
   try {
@@ -697,6 +726,19 @@ usageTracker.on('session-attention', (payload) => {
   broadcastEvent({ type: 'session-attention', ...payload });
 });
 
+devLogMonitor.on('error-detected', (payload) => {
+  broadcastEvent({
+    type: 'dev-server-error',
+    error: payload.error,
+    autoForwarded: payload.autoForwarded,
+    state: payload.state,
+  });
+});
+
+devLogMonitor.on('updated', (state) => {
+  broadcastEvent({ type: 'dev-monitor-updated', state });
+});
+
 usageTracker.on('autocompact-trigger', async ({ tmuxName, contextPct, thresholdPct }) => {
   try {
     await sendCompactCommand(tmuxName);
@@ -737,6 +779,7 @@ wss.on('connection', async (ws, _request, url) => {
   if (url.pathname === '/ws/events') {
     eventClients.add(ws);
     ws.send(JSON.stringify({ type: 'usage', snapshot: usageTracker.getSnapshot() }));
+    ws.send(JSON.stringify({ type: 'dev-monitor-updated', state: devLogMonitor.getState() }));
     ws.on('close', () => eventClients.delete(ws));
     return;
   }
@@ -840,4 +883,6 @@ server.listen(PORT, () => {
       refreshQuotaFromAgy().catch(() => {});
     }, quotaPollMs);
   }
+
+  devLogMonitor.start();
 });
