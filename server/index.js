@@ -24,6 +24,7 @@ import {
   renameTmuxSession,
   killTmuxSession,
   restartTmuxSession,
+  restoreSavedSessions,
   sendKeysToSession,
   sendCompactCommand,
   getWorkerMessages,
@@ -63,6 +64,8 @@ import { spawnPty } from './ptyBridge.js';
 import { usageTracker } from './usageTracker.js';
 
 const PORT = Number(process.env.PORT || 3001);
+if (!process.env.LANG) process.env.LANG = 'en_US.UTF-8';
+if (!process.env.LC_ALL) process.env.LC_ALL = 'en_US.UTF-8';
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -299,6 +302,19 @@ app.post('/api/sessions', async (req, res) => {
       initialPrompt: body.initialPrompt || '',
     });
     res.status(201).json({ session });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/resume', async (req, res) => {
+  try {
+    const continueLast = req.body?.continueLast !== false;
+    const result = await restoreSavedSessions({ continueLast });
+    if (result.resumed.length > 0) {
+      broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
+    }
+    res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -747,4 +763,27 @@ wss.on('connection', async (ws, _request, url) => {
 
 server.listen(PORT, () => {
   console.log(`[KLI] Server listening on http://localhost:${PORT}`);
+  const autoResumeEnv = String(process.env.KLI_AUTO_RESUME ?? '1').toLowerCase();
+  if (autoResumeEnv !== '0' && autoResumeEnv !== 'false') {
+    restoreSavedSessions({ continueLast: true })
+      .then((result) => {
+        if (result.resumed.length > 0) {
+          console.log(
+            `[KLI] Auto-resumed ${result.resumed.length} worker(s): ${result.resumed
+              .map((r) => r.label)
+              .join(', ')}`
+          );
+          broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
+        }
+        if (result.failed.length > 0) {
+          console.warn(
+            `[KLI] Failed to auto-resume ${result.failed.length} worker(s):`,
+            result.failed
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn('[KLI] Auto-resume failed:', err.message);
+      });
+  }
 });

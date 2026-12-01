@@ -372,6 +372,11 @@ export default function App() {
             showToast(`Message: ${msg.entry.fromLabel} → ${msg.entry.toLabel}`);
           } else if (msg.type === 'tasks-updated') {
             setTasksRefreshToken((n) => n + 1);
+          } else if (msg.type === 'sessions-restored' && Array.isArray(msg.resumed) && msg.resumed.length > 0) {
+            refreshAll();
+            showToast(
+              `Resumed ${msg.resumed.length} worker${msg.resumed.length === 1 ? '' : 's'} from previous session`
+            );
           }
         } catch {
           // ignore
@@ -391,7 +396,7 @@ export default function App() {
         // ignore
       }
     };
-  }, [showToast]);
+  }, [showToast, refreshAll]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.tmuxName === activeSessionName) || null,

@@ -406,6 +406,135 @@ export async function restartTmuxSession(tmuxName) {
   return { restarted: tmuxName, target };
 }
 
+let restoreInFlight = null;
+
+/**
+ * Automatically recreates any KLI worker tmux sessions recorded in data/sessions.json
+ * that are not currently running (e.g. after a reboot or tmux server restart).
+ * Idempotent: live sessions are skipped untouched.
+ */
+export async function restoreSavedSessions({ continueLast = true } = {}) {
+  if (restoreInFlight) return restoreInFlight;
+
+  restoreInFlight = (async () => {
+    const metaAll = loadSessionMeta();
+    const entries = Object.entries(metaAll).filter(
+      ([tmuxName, meta]) =>
+        tmuxName.startsWith(SESSION_PREFIX) && meta && typeof meta === 'object'
+    );
+    if (entries.length === 0) {
+      return { resumed: [], skipped: [], failed: [] };
+    }
+
+    const liveSessions = await listTmuxSessions();
+    const liveNames = new Set(liveSessions.map((s) => s.tmuxName));
+    const maxWorkers = Number(process.env.KLI_MAX_WORKERS || 16);
+    let runningCount = liveSessions.length;
+
+    const resumed = [];
+    const skipped = [];
+    const failed = [];
+    let appliedTmuxConf = false;
+
+    for (const [tmuxName, meta] of entries) {
+      if (liveNames.has(tmuxName)) {
+        skipped.push({ tmuxName, reason: 'already_running' });
+        continue;
+      }
+
+      if (Number.isFinite(maxWorkers) && maxWorkers > 0 && runningCount >= maxWorkers) {
+        skipped.push({ tmuxName, reason: 'max_workers_reached' });
+        continue;
+      }
+
+      try {
+        const cwd =
+          meta.projectPath && fs.existsSync(meta.projectPath)
+            ? meta.projectPath
+            : process.cwd();
+        const kind = meta.kind || 'agy';
+        const launchCmd = await buildLaunchCommand({
+          kind,
+          model: meta.model && meta.model !== 'default' ? meta.model : '',
+          mode: meta.mode || 'auto',
+          effort: meta.effort || 'medium',
+          sandbox: Boolean(meta.sandbox),
+          continueLast: kind === 'agy' ? Boolean(continueLast) : false,
+          customCommand: meta.customCommand || '',
+        });
+
+        await execFileAsync(
+          'tmux',
+          [
+            '-f',
+            TMUX_CONF,
+            'new-session',
+            '-d',
+            '-s',
+            tmuxName,
+            '-c',
+            cwd,
+            '-x',
+            '140',
+            '-y',
+            '38',
+            launchCmd,
+          ],
+          {
+            timeout: 5000,
+            env: {
+              ...process.env,
+              TERM: 'xterm-256color',
+              COLORTERM: 'truecolor',
+            },
+          }
+        );
+
+        appliedTmuxConf = true;
+        runningCount += 1;
+        liveNames.add(tmuxName);
+        updateSessionMeta(tmuxName, { resumedAt: new Date().toISOString() });
+        resumed.push({
+          tmuxName,
+          label: meta.label || tmuxName,
+          projectPath: cwd,
+          kind,
+        });
+      } catch (err) {
+        if (/duplicate session/i.test(err?.stderr || err?.message || '')) {
+          liveNames.add(tmuxName);
+          skipped.push({ tmuxName, reason: 'already_running' });
+          continue;
+        }
+        failed.push({
+          tmuxName,
+          label: meta.label || tmuxName,
+          error: err.message,
+        });
+      }
+    }
+
+    if (appliedTmuxConf) {
+      try {
+        await execFileAsync('tmux', ['source-file', TMUX_CONF], { timeout: 2000 });
+        if (currentTmuxTheme === 'light') {
+          await execFileAsync('tmux', ['source-file', TMUX_LIGHT_CONF], { timeout: 2000 });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return { resumed, skipped, failed };
+  })();
+
+  try {
+    return await restoreInFlight;
+  } finally {
+    restoreInFlight = null;
+  }
+}
+
 /**
  * Inspects the bottom lines of each live tmux session's active/agy pane
  * to reconcile stale 'green' / 'red' statuses on page load or manual refresh.
