@@ -575,7 +575,11 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
  * to reconcile stale 'green' / 'red' statuses on page load or manual refresh.
  */
 export async function reconcileSessionStatuses(sessions, usageTracker) {
-  if (!Array.isArray(sessions) || !sessions.length || !usageTracker) return;
+  if (!Array.isArray(sessions) || !usageTracker) return;
+  if (typeof usageTracker.pruneSessions === 'function') {
+    usageTracker.pruneSessions(sessions.map((s) => s.tmuxName));
+  }
+  if (!sessions.length) return;
   const snap = usageTracker.getSnapshot();
   await Promise.all(
     sessions.map(async (sess) => {

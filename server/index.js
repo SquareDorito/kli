@@ -224,6 +224,9 @@ app.delete('/api/projects/:id', async (req, res) => {
       projectId: req.params.id,
       projectPath: proj?.path || null,
     });
+    for (const name of killedSessions || []) {
+      usageTracker.removeSession(name);
+    }
     const result = removeProject(req.params.id);
     res.json({ ...result, killedSessions });
   } catch (err) {
@@ -350,6 +353,7 @@ app.delete('/api/sessions/:tmuxName', async (req, res) => {
       });
     }
     const result = await killTmuxSession(req.params.tmuxName);
+    usageTracker.removeSession(req.params.tmuxName);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });

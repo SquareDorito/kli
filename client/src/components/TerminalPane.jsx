@@ -94,6 +94,14 @@ export default function TerminalPane({
   const fitRef = useRef(null);
   const searchRef = useRef(null);
   const searchInputRef = useRef(null);
+  const poolRef = useRef(new Map()); // tmuxName -> warm terminal entry
+  const activeTmuxRef = useRef(null);
+  const themeRef = useRef(theme);
+  const fontSizeRef = useRef(12);
+  const onPreviewFileRef = useRef(onPreviewFile);
+  const onPtyBackendChangeRef = useRef(onPtyBackendChange);
+
+  const MAX_WARM_TERMINALS = 8;
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -117,235 +125,353 @@ export default function TerminalPane({
     }
   });
 
+  themeRef.current = theme;
+  fontSizeRef.current = fontSize;
+  onPreviewFileRef.current = onPreviewFile;
+  onPtyBackendChangeRef.current = onPtyBackendChange;
+
+  // Dispose any pooled terminals whose tmux session no longer exists
   useEffect(() => {
-    if (!activeSession || !hostRef.current) return;
-
-    const term = new XTerm({
-      fontFamily:
-        "'Iosevka Nerd Font Mono', 'IosevkaNFM', 'Iosevka Nerd Font', 'MesloLGS NF', 'JetBrains Mono', 'SF Mono', Menlo, Monaco, monospace",
-      fontSize,
-      lineHeight: 1.24,
-      letterSpacing: 0,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      scrollback: 10000,
-      allowProposedApi: true,
-      theme: theme === 'light' ? LIGHT_TMUX_THEME : DARK_TMUX_THEME,
-    });
-
-    const fitAddon = new FitAddon();
-    const linksAddon = new WebLinksAddon((event, uri) => {
-      if (event?.metaKey || event?.ctrlKey) {
-        window.open(uri, '_blank', 'noopener,noreferrer');
+    if (!Array.isArray(sessions)) return;
+    const liveNames = new Set(sessions.map((s) => s.tmuxName));
+    for (const [name, entry] of poolRef.current.entries()) {
+      if (!liveNames.has(name)) {
+        entry.dispose();
+        poolRef.current.delete(name);
       }
-    });
-    const searchAddon = new SearchAddon();
-    term.loadAddon(fitAddon);
-    term.loadAddon(linksAddon);
-    term.loadAddon(searchAddon);
+    }
+  }, [sessions]);
 
-    const fileLinkDisposable = term.registerLinkProvider({
-      provideLinks(bufferLineNumber, callback) {
-        const line = term.buffer.active.getLine(bufferLineNumber - 1);
-        if (!line) return callback(undefined);
-        const text = line.translateToString(true);
-        const regex = /(?:^|[\s(`'"[])((\.{0,2}\/|\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8}(?::(\d+))?)/g;
-        const links = [];
-        let m;
-        while ((m = regex.exec(text)) !== null) {
-          const fullMatch = m[1];
-          const colonIdx = fullMatch.lastIndexOf(':');
-          const filePath = colonIdx > -1 ? fullMatch.slice(0, colonIdx) : fullMatch;
-          const lineNum = m[3] ? Number(m[3]) : null;
-          const startX = m.index + m[0].indexOf(fullMatch) + 1;
-          links.push({
-            range: {
-              start: { x: startX, y: bufferLineNumber },
-              end: { x: startX + fullMatch.length, y: bufferLineNumber },
-            },
-            text: fullMatch,
-            activate: (event) => {
-              if (event?.metaKey || event?.ctrlKey) {
-                onPreviewFile?.(filePath, activeSession.projectPath || activeProject?.path, lineNum);
-              }
-            },
-          });
-        }
-        callback(links);
-      },
-    });
-
-    term.open(hostRef.current);
-    fitAddon.fit();
-    term.focus();
-
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== 'keydown') return true;
-      // Cmd+C: copy active xterm selection to clipboard
-      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'c') {
-        if (term.hasSelection()) {
-          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
-          return false;
-        }
-        return true;
+  // Dispose entire terminal pool on unmount
+  useEffect(() => {
+    return () => {
+      for (const entry of poolRef.current.values()) {
+        entry.dispose();
       }
-      // Cmd+V: let browser fire native paste event into xterm's textarea
-      // (avoids async navigator.clipboard.readText() permission prompts/focus freezes)
-      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'v') {
-        term.focus();
-        return false;
-      }
-      // Shift+Enter: insert newline in agy prompt instead of submitting
-      if (e.key === 'Enter' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        const sock = wsRef.current;
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'input', data: '\x1b\r' }));
-        }
-        return false;
-      }
-      return true;
-    });
-
-    xtermRef.current = term;
-    fitRef.current = fitAddon;
-    searchRef.current = searchAddon;
-
-    let disposed = false;
-    let reconnectTimer = null;
-
-    const connectWs = () => {
-      if (disposed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/terminal?session=${encodeURIComponent(
-        activeSession.tmuxName
-      )}&cols=${term.cols}&rows=${term.rows}`;
-
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'output') {
-            term.write(msg.data);
-          } else if (msg.type === 'ready') {
-            onPtyBackendChange(msg.backend || 'pty');
-          } else if (msg.type === 'error') {
-            term.writeln(`\r\n\x1b[31m[KLI Error] ${msg.message}\x1b[0m`);
-          } else if (msg.type === 'exit') {
-            term.writeln(`\r\n\x1b[33m[Session detached / exited (${msg.exitCode})]\x1b[0m`);
-          }
-        } catch {
-          // ignore
-        }
-      };
-
-      ws.onerror = () => {
-        if (!disposed) {
-          term.writeln('\r\n\x1b[31m[WebSocket connection error — reconnecting…]\x1b[0m');
-        }
-      };
-
-      ws.onclose = () => {
-        if (!disposed) {
-          reconnectTimer = setTimeout(connectWs, 1200);
-        }
-      };
+      poolRef.current.clear();
+      xtermRef.current = null;
+      wsRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
+      activeTmuxRef.current = null;
     };
+  }, []);
 
-    connectWs();
-
-    const dataDisposable = term.onData((data) => {
-      const sock = wsRef.current;
-      if (sock && sock.readyState === WebSocket.OPEN) {
-        sock.send(JSON.stringify({ type: 'input', data }));
-      }
-    });
-
+  // Shared ResizeObserver for the currently visible terminal
+  useEffect(() => {
     const hostEl = hostRef.current;
-
-    // Handle OSC 52 clipboard sequences emitted by tmux (e.g. MouseDragEnd1Pane copy-pipe-and-cancel)
-    const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
-      try {
-        const semi = data.indexOf(';');
-        if (semi === -1) return false;
-        const b64 = data.slice(semi + 1).trim();
-        if (!b64 || b64 === '?') return true;
-        const binary = atob(b64);
-        const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-        const decoded = new TextDecoder().decode(bytes);
-        if (decoded) {
-          navigator.clipboard?.writeText(decoded).catch(() => {});
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    });
-
-    // Also auto-copy on mouse release when using xterm.js selection (e.g. Option+drag)
-    const handleMouseUpCopy = () => {
-      if (term.hasSelection()) {
-        const sel = term.getSelection();
-        if (sel) {
-          navigator.clipboard?.writeText(sel).catch(() => {});
-        }
-      }
-    };
-    hostEl.addEventListener('mouseup', handleMouseUpCopy);
-
+    if (!activeSession || !hostEl) return;
     const resizeObserver = new ResizeObserver(() => {
+      const curName = activeTmuxRef.current;
+      const entry = curName ? poolRef.current.get(curName) : null;
+      if (!entry) return;
       try {
-        fitAddon.fit();
-        const sock = wsRef.current;
+        entry.fitAddon.fit();
+        const sock = entry.getWs();
         if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          sock.send(
+            JSON.stringify({ type: 'resize', cols: entry.term.cols, rows: entry.term.rows })
+          );
         }
       } catch {
         // ignore resize race
       }
     });
     resizeObserver.observe(hostEl);
+    return () => resizeObserver.disconnect();
+  }, [Boolean(activeSession)]);
 
-    return () => {
-      disposed = true;
-      clearTimeout(reconnectTimer);
-      hostEl.removeEventListener('mouseup', handleMouseUpCopy);
-      osc52Disposable.dispose();
-      fileLinkDisposable.dispose();
-      resizeObserver.disconnect();
-      dataDisposable.dispose();
-      try {
-        wsRef.current?.close();
-      } catch {
-        // ignore
+  // Activate or create a warm terminal entry when activeSession changes
+  useEffect(() => {
+    const hostEl = hostRef.current;
+    const tmuxName = activeSession?.tmuxName || null;
+    activeTmuxRef.current = tmuxName;
+
+    if (!tmuxName || !hostEl) {
+      // Empty stage rendered — clean up any detached slots
+      for (const entry of poolRef.current.values()) {
+        entry.dispose();
       }
-      term.dispose();
+      poolRef.current.clear();
       xtermRef.current = null;
       wsRef.current = null;
       fitRef.current = null;
       searchRef.current = null;
-    };
+      return;
+    }
+
+    const pool = poolRef.current;
+
+    // Hide all other warm slots
+    for (const [name, entry] of pool.entries()) {
+      if (name !== tmuxName) {
+        entry.el.style.display = 'none';
+      }
+    }
+
+    let entry = pool.get(tmuxName);
+    if (entry && entry.el.parentElement !== hostEl) {
+      hostEl.appendChild(entry.el);
+    }
+
+    if (!entry) {
+      // Evict least-recently-used inactive terminal if pool is at capacity
+      if (pool.size >= MAX_WARM_TERMINALS) {
+        let lruName = null;
+        let lruTs = Infinity;
+        for (const [name, item] of pool.entries()) {
+          if (name !== tmuxName && item.lastUsedAt < lruTs) {
+            lruTs = item.lastUsedAt;
+            lruName = name;
+          }
+        }
+        if (lruName) {
+          pool.get(lruName)?.dispose();
+          pool.delete(lruName);
+        }
+      }
+
+      const slotEl = document.createElement('div');
+      slotEl.className = 'terminal-xterm-slot';
+      hostEl.appendChild(slotEl);
+
+      const term = new XTerm({
+        fontFamily:
+          "'Iosevka Nerd Font Mono', 'IosevkaNFM', 'Iosevka Nerd Font', 'MesloLGS NF', 'JetBrains Mono', 'SF Mono', Menlo, Monaco, monospace",
+        fontSize: fontSizeRef.current,
+        lineHeight: 1.24,
+        letterSpacing: 0,
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        scrollback: 10000,
+        allowProposedApi: true,
+        theme: themeRef.current === 'light' ? LIGHT_TMUX_THEME : DARK_TMUX_THEME,
+      });
+
+      const fitAddon = new FitAddon();
+      const linksAddon = new WebLinksAddon((event, uri) => {
+        if (event?.metaKey || event?.ctrlKey) {
+          window.open(uri, '_blank', 'noopener,noreferrer');
+        }
+      });
+      const searchAddon = new SearchAddon();
+      term.loadAddon(fitAddon);
+      term.loadAddon(linksAddon);
+      term.loadAddon(searchAddon);
+
+      const sessionProjectPath = activeSession.projectPath || activeProject?.path;
+      const fileLinkDisposable = term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!line) return callback(undefined);
+          const text = line.translateToString(true);
+          const regex = /(?:^|[\s(`'"[])((\.{0,2}\/|\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8}(?::(\d+))?)/g;
+          const links = [];
+          let m;
+          while ((m = regex.exec(text)) !== null) {
+            const fullMatch = m[1];
+            const colonIdx = fullMatch.lastIndexOf(':');
+            const filePath = colonIdx > -1 ? fullMatch.slice(0, colonIdx) : fullMatch;
+            const lineNum = m[3] ? Number(m[3]) : null;
+            const startX = m.index + m[0].indexOf(fullMatch) + 1;
+            links.push({
+              range: {
+                start: { x: startX, y: bufferLineNumber },
+                end: { x: startX + fullMatch.length, y: bufferLineNumber },
+              },
+              text: fullMatch,
+              activate: (event) => {
+                if (event?.metaKey || event?.ctrlKey) {
+                  onPreviewFileRef.current?.(filePath, sessionProjectPath, lineNum);
+                }
+              },
+            });
+          }
+          callback(links);
+        },
+      });
+
+      term.open(slotEl);
+      fitAddon.fit();
+
+      let disposed = false;
+      let reconnectTimer = null;
+      let currentWs = null;
+
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown') return true;
+        if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'c') {
+          if (term.hasSelection()) {
+            navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+            return false;
+          }
+          return true;
+        }
+        if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'v') {
+          term.focus();
+          return false;
+        }
+        if (e.key === 'Enter' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          if (currentWs && currentWs.readyState === WebSocket.OPEN) {
+            currentWs.send(JSON.stringify({ type: 'input', data: '\x1b\r' }));
+          }
+          return false;
+        }
+        return true;
+      });
+
+      const connectWs = () => {
+        if (disposed) return;
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${proto}//${window.location.host}/ws/terminal?session=${encodeURIComponent(
+          tmuxName
+        )}&cols=${term.cols}&rows=${term.rows}`;
+
+        const ws = new WebSocket(wsUrl);
+        currentWs = ws;
+        if (activeTmuxRef.current === tmuxName) {
+          wsRef.current = ws;
+        }
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'output') {
+              term.write(msg.data);
+            } else if (msg.type === 'ready') {
+              onPtyBackendChangeRef.current?.(msg.backend || 'pty');
+            } else if (msg.type === 'error') {
+              term.writeln(`\r\n\x1b[31m[KLI Error] ${msg.message}\x1b[0m`);
+            } else if (msg.type === 'exit') {
+              term.writeln(`\r\n\x1b[33m[Session detached / exited (${msg.exitCode})]\x1b[0m`);
+            }
+          } catch {
+            // ignore
+          }
+        };
+
+        ws.onerror = () => {
+          if (!disposed) {
+            term.writeln('\r\n\x1b[31m[WebSocket connection error — reconnecting…]\x1b[0m');
+          }
+        };
+
+        ws.onclose = () => {
+          if (!disposed) {
+            reconnectTimer = setTimeout(connectWs, 1200);
+          }
+        };
+      };
+
+      connectWs();
+
+      const dataDisposable = term.onData((data) => {
+        if (currentWs && currentWs.readyState === WebSocket.OPEN) {
+          currentWs.send(JSON.stringify({ type: 'input', data }));
+        }
+      });
+
+      const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+        try {
+          const semi = data.indexOf(';');
+          if (semi === -1) return false;
+          const b64 = data.slice(semi + 1).trim();
+          if (!b64 || b64 === '?') return true;
+          const binary = atob(b64);
+          const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+          const decoded = new TextDecoder().decode(bytes);
+          if (decoded) {
+            navigator.clipboard?.writeText(decoded).catch(() => {});
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      });
+
+      const handleMouseUpCopy = () => {
+        if (term.hasSelection()) {
+          const sel = term.getSelection();
+          if (sel) {
+            navigator.clipboard?.writeText(sel).catch(() => {});
+          }
+        }
+      };
+      slotEl.addEventListener('mouseup', handleMouseUpCopy);
+
+      entry = {
+        el: slotEl,
+        term,
+        fitAddon,
+        searchAddon,
+        getWs: () => currentWs,
+        lastUsedAt: Date.now(),
+        dispose: () => {
+          disposed = true;
+          clearTimeout(reconnectTimer);
+          slotEl.removeEventListener('mouseup', handleMouseUpCopy);
+          osc52Disposable.dispose();
+          fileLinkDisposable.dispose();
+          dataDisposable.dispose();
+          try {
+            currentWs?.close();
+          } catch {
+            // ignore
+          }
+          term.dispose();
+          slotEl.remove();
+        },
+      };
+
+      pool.set(tmuxName, entry);
+    }
+
+    // Show the active slot immediately
+    entry.el.style.display = 'block';
+    entry.lastUsedAt = Date.now();
+    xtermRef.current = entry.term;
+    wsRef.current = entry.getWs();
+    fitRef.current = entry.fitAddon;
+    searchRef.current = entry.searchAddon;
+
+    const prevCols = entry.term.cols;
+    const prevRows = entry.term.rows;
+    try {
+      entry.fitAddon.fit();
+      if (entry.term.cols !== prevCols || entry.term.rows !== prevRows) {
+        const sock = entry.getWs();
+        if (sock && sock.readyState === WebSocket.OPEN) {
+          sock.send(
+            JSON.stringify({ type: 'resize', cols: entry.term.cols, rows: entry.term.rows })
+          );
+        }
+      }
+    } catch {
+      // ignore fit race
+    }
+    entry.term.focus();
   }, [activeSession?.tmuxName]);
 
-  // Live-update xterm.js colors when user toggles light/dark mode
+  // Live-update xterm.js colors across all warm terminals when user toggles light/dark mode
   useEffect(() => {
-    if (xtermRef.current) {
-      xtermRef.current.options.theme =
-        theme === 'light' ? LIGHT_TMUX_THEME : DARK_TMUX_THEME;
+    const nextTheme = theme === 'light' ? LIGHT_TMUX_THEME : DARK_TMUX_THEME;
+    for (const entry of poolRef.current.values()) {
+      entry.term.options.theme = nextTheme;
     }
   }, [theme]);
 
-  // Live-update xterm.js font size and refit PTY without reconnecting
+  // Live-update xterm.js font size across all warm terminals and refit active PTY without reconnecting
   useEffect(() => {
     try {
       localStorage.setItem('kli-term-font-size', String(fontSize));
     } catch {
       // ignore
     }
+    for (const entry of poolRef.current.values()) {
+      entry.term.options.fontSize = fontSize;
+    }
     if (xtermRef.current && fitRef.current) {
-      xtermRef.current.options.fontSize = fontSize;
       fitRef.current.fit();
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(

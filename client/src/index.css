@@ -780,6 +780,14 @@ button.tracker-card:hover {
 }
 
 .terminal-xterm-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-xterm-slot {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }

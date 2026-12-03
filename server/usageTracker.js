@@ -8,6 +8,23 @@ const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const EVENT_BUCKET_MS = 5 * 60 * 1000; // 5-minute rollup buckets (max ~2,016 entries/week)
+
+function compactEvents(rawEvents, now = Date.now()) {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) return [];
+  const cutoff = now - ONE_WEEK_MS;
+  const byBucket = new Map();
+  for (const ev of rawEvents) {
+    if (!ev || typeof ev.ts !== 'number' || ev.ts < cutoff) continue;
+    const tok = Number(ev.tokens || 0);
+    if (!Number.isFinite(tok) || tok <= 0) continue;
+    const bucketTs = Math.floor(ev.ts / EVENT_BUCKET_MS) * EVENT_BUCKET_MS;
+    byBucket.set(bucketTs, (byBucket.get(bucketTs) || 0) + tok);
+  }
+  return Array.from(byBucket.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([ts, tokens]) => ({ ts, tokens }));
+}
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -80,11 +97,14 @@ function loadState() {
         loadedQuotas[resetKey] = null;
       }
     }
+    const rawEvents = Array.isArray(parsed.events) ? parsed.events : [];
+    const compactedEvents = compactEvents(rawEvents);
     return {
       config: { ...DEFAULT_CONFIG, ...(parsed.config || {}) },
-      events: Array.isArray(parsed.events) ? parsed.events : [],
+      events: compactedEvents,
       parsedQuotas: loadedQuotas,
       sessions: rawSessions,
+      _needsCompactionSave: rawEvents.length !== compactedEvents.length,
     };
   } catch {
     return {
@@ -107,25 +127,127 @@ function loadState() {
 class UsageTracker extends EventEmitter {
   constructor() {
     super();
-    this.state = loadState();
+    const loaded = loadState();
+    const needsSave = Boolean(loaded._needsCompactionSave);
+    delete loaded._needsCompactionSave;
+    this.state = loaded;
     this._recentBuffers = new Map(); // tmuxName -> rolling stripped output for multi-line /usage parsing
     this._idleTimers = new Map(); // tmuxName -> timer to mark turn completed (blue)
     this._saveTimer = null;
+    this._saveInFlight = false;
+    this._saveDirty = false;
+    this._emitTimer = null;
+    this._pendingEmitSession = null;
+    if (needsSave) {
+      this._scheduleSave();
+    }
   }
 
   _scheduleSave() {
+    this._saveDirty = true;
     if (this._saveTimer) return;
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      try {
-        ensureDataDir();
-        const cutoff = Date.now() - ONE_WEEK_MS;
+      this._flushSave();
+    }, 2500);
+  }
+
+  async _flushSave() {
+    if (this._saveInFlight || !this._saveDirty) return;
+    this._saveInFlight = true;
+    this._saveDirty = false;
+    try {
+      ensureDataDir();
+      const cutoff = Date.now() - ONE_WEEK_MS;
+      if (this.state.events.length > 0 && this.state.events[0].ts < cutoff) {
         this.state.events = this.state.events.filter((e) => e.ts >= cutoff);
-        fs.writeFileSync(USAGE_FILE, JSON.stringify(this.state, null, 2));
-      } catch {
-        // ignore disk write issues
       }
-    }, 1000);
+      const tmpFile = `${USAGE_FILE}.tmp`;
+      const payload = JSON.stringify(this.state);
+      await fs.promises.writeFile(tmpFile, payload, 'utf-8');
+      await fs.promises.rename(tmpFile, USAGE_FILE);
+    } catch {
+      // ignore disk write issues
+    } finally {
+      this._saveInFlight = false;
+      if (this._saveDirty) {
+        this._scheduleSave();
+      }
+    }
+  }
+
+  _recordTokenEvent(tokens, now = Date.now()) {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+    const bucketTs = Math.floor(now / EVENT_BUCKET_MS) * EVENT_BUCKET_MS;
+    const events = this.state.events;
+    const last = events.length > 0 ? events[events.length - 1] : null;
+    if (last && last.ts === bucketTs) {
+      last.tokens += tokens;
+    } else {
+      events.push({ ts: bucketTs, tokens });
+    }
+  }
+
+  _emitUpdateThrottled(tmuxName = null) {
+    this._pendingEmitSession = tmuxName || this._pendingEmitSession;
+    if (this._emitTimer) return;
+    this._emitTimer = setTimeout(() => {
+      this._emitTimer = null;
+      const target = this._pendingEmitSession;
+      this._pendingEmitSession = null;
+      this.emit('update', this.getSnapshot(target));
+    }, 500);
+  }
+
+  removeSession(tmuxName) {
+    if (!tmuxName) return;
+    const timer = this._idleTimers.get(tmuxName);
+    if (timer) {
+      clearTimeout(timer);
+      this._idleTimers.delete(tmuxName);
+    }
+    this._recentBuffers.delete(tmuxName);
+    if (this.state.sessions[tmuxName]) {
+      delete this.state.sessions[tmuxName];
+      this._scheduleSave();
+    }
+  }
+
+  pruneSessions(liveTmuxNames) {
+    if (!liveTmuxNames) return 0;
+    const liveSet = liveTmuxNames instanceof Set ? liveTmuxNames : new Set(liveTmuxNames);
+    const now = Date.now();
+    let pruned = 0;
+
+    for (const [name, timer] of this._idleTimers.entries()) {
+      if (!liveSet.has(name)) {
+        clearTimeout(timer);
+        this._idleTimers.delete(name);
+      }
+    }
+    for (const name of this._recentBuffers.keys()) {
+      if (!liveSet.has(name)) {
+        this._recentBuffers.delete(name);
+      }
+    }
+
+    for (const [name, stats] of Object.entries(this.state.sessions)) {
+      if (liveSet.has(name)) {
+        stats.lastSeenAt = now;
+        continue;
+      }
+      const lastSeen = stats.lastSeenAt || stats.lastHookAt || stats.lastRedAt || stats.lastCompactAt || 0;
+      // Drop dead sessions immediately if they have no recent activity (older than 24h or never stamped)
+      if (!lastSeen || now - lastSeen > ONE_DAY_MS) {
+        delete this.state.sessions[name];
+        pruned += 1;
+      }
+    }
+
+    if (pruned > 0) {
+      this._scheduleSave();
+    }
+    return pruned;
   }
 
   _ensureSession(tmuxName) {
@@ -320,13 +442,13 @@ class UsageTracker extends EventEmitter {
         sess.contextTokens = Math.min(win, sess.contextTokens + delta);
         sess.contextPct = Math.min(100, Math.round((sess.contextTokens / win) * 1000) / 10);
       }
-      this.state.events.push({ ts: Date.now(), tokens: delta, session: tmuxName });
+      this._recordTokenEvent(delta);
       changed = true;
     }
 
     if (changed) {
       this._scheduleSave();
-      this.emit('update', this.getSnapshot(tmuxName));
+      this._emitUpdateThrottled(tmuxName);
 
       if (
         cfg.autocompactEnabled &&
@@ -678,7 +800,7 @@ class UsageTracker extends EventEmitter {
           }
         : null,
       sessions: this.state.sessions,
-      events: this.state.events.slice(-120),
+      events: this.state.events.slice(-288),
     };
   }
 }

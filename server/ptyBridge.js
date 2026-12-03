@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,9 +10,26 @@ const PTY_HELPER = path.join(__dirname, 'pty_helper.py');
 let nodePtyModule = null;
 let nodePtyLoadAttempted = false;
 
+function ensureSpawnHelperExecutable() {
+  if (process.platform !== 'darwin') return;
+  const prebuildsDir = path.resolve(__dirname, '../node_modules/node-pty/prebuilds');
+  for (const archDir of [`darwin-${process.arch}`, 'darwin-arm64', 'darwin-x64']) {
+    const helper = path.join(prebuildsDir, archDir, 'spawn-helper');
+    try {
+      const st = fs.statSync(helper);
+      if ((st.mode & 0o111) === 0) {
+        fs.chmodSync(helper, st.mode | 0o755);
+      }
+    } catch {
+      // ignore if absent
+    }
+  }
+}
+
 async function getNodePty() {
   if (nodePtyLoadAttempted) return nodePtyModule;
   nodePtyLoadAttempted = true;
+  ensureSpawnHelperExecutable();
   try {
     const mod = await import('node-pty');
     nodePtyModule = mod.default || mod;
