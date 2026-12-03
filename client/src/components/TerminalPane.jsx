@@ -297,6 +297,29 @@ export default function TerminalPane({
       let disposed = false;
       let reconnectTimer = null;
       let currentWs = null;
+      let writeQueue = '';
+      let writeRaf = null;
+
+      const flushWriteQueue = () => {
+        writeRaf = null;
+        if (disposed || !writeQueue) return;
+        const batch = writeQueue;
+        writeQueue = '';
+        term.write(batch);
+      };
+
+      const enqueueWrite = (chunk) => {
+        writeQueue += chunk;
+        if (writeQueue.length >= 65536) {
+          if (writeRaf !== null) {
+            cancelAnimationFrame(writeRaf);
+            writeRaf = null;
+          }
+          flushWriteQueue();
+        } else if (writeRaf === null) {
+          writeRaf = requestAnimationFrame(flushWriteQueue);
+        }
+      };
 
       term.attachCustomKeyEventHandler((e) => {
         if (e.type !== 'keydown') return true;
@@ -338,7 +361,7 @@ export default function TerminalPane({
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === 'output') {
-              term.write(msg.data);
+              enqueueWrite(msg.data);
             } else if (msg.type === 'ready') {
               onPtyBackendChangeRef.current?.(msg.backend || 'pty');
             } else if (msg.type === 'error') {
@@ -410,6 +433,11 @@ export default function TerminalPane({
         dispose: () => {
           disposed = true;
           clearTimeout(reconnectTimer);
+          if (writeRaf !== null) {
+            cancelAnimationFrame(writeRaf);
+            writeRaf = null;
+          }
+          writeQueue = '';
           slotEl.removeEventListener('mouseup', handleMouseUpCopy);
           osc52Disposable.dispose();
           fileLinkDisposable.dispose();

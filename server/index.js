@@ -815,16 +815,37 @@ wss.on('connection', async (ws, _request, url) => {
   const attachedAt = Date.now();
   ws.send(JSON.stringify({ type: 'ready', backend: ptyProc.backend, session: tmuxName }));
 
+  // Coalesce bursty PTY redraw chunks (e.g. agy spinner + prompt repaints) so xterm.js
+  // receives complete ANSI redraw frames instead of tearing mid-line.
+  let outBuf = '';
+  let outFlushTimer = null;
+  const flushOutput = () => {
+    if (outFlushTimer) {
+      clearTimeout(outFlushTimer);
+      outFlushTimer = null;
+    }
+    if (!outBuf) return;
+    const payload = outBuf;
+    outBuf = '';
+    if (ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'output', data: payload }));
+    }
+  };
+
   ptyProc.onData((data) => {
     usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
       ignoreAttachBurst: Date.now() - attachedAt < 800,
     });
-    if (ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'output', data }));
+    outBuf += data;
+    if (outBuf.length >= 32768) {
+      flushOutput();
+    } else if (!outFlushTimer) {
+      outFlushTimer = setTimeout(flushOutput, 4);
     }
   });
 
   ptyProc.onExit((exitCode) => {
+    flushOutput();
     if (ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'exit', exitCode }));
       ws.close();
@@ -846,6 +867,11 @@ wss.on('connection', async (ws, _request, url) => {
   });
 
   ws.on('close', () => {
+    if (outFlushTimer) {
+      clearTimeout(outFlushTimer);
+      outFlushTimer = null;
+    }
+    outBuf = '';
     if (ptyProc) {
       ptyProc.kill();
     }

@@ -446,16 +446,24 @@ class UsageTracker extends EventEmitter {
       changed = true;
     }
 
+    const now = Date.now();
+    if (direction === 'input' && !/^\x1b/.test(rawChunk)) {
+      sess.lastInputAt = now;
+    }
+
     if (changed) {
       this._scheduleSave();
       this._emitUpdateThrottled(tmuxName);
 
       if (
         cfg.autocompactEnabled &&
+        sess.source === 'parsed' &&
+        sess.status !== 'green' &&
         sess.contextPct >= cfg.autocompactThresholdPct &&
-        Date.now() - (sess.lastCompactAt || 0) > cfg.autocompactCooldownSec * 1000
+        now - (sess.lastInputAt || 0) > 15_000 &&
+        now - (sess.lastCompactAt || 0) > cfg.autocompactCooldownSec * 1000
       ) {
-        sess.lastCompactAt = Date.now();
+        sess.lastCompactAt = now;
         this.emit('autocompact-trigger', {
           tmuxName,
           contextPct: sess.contextPct,
@@ -465,7 +473,6 @@ class UsageTracker extends EventEmitter {
     }
 
     // 9. Worker status tracking: red (action required / failure) > blue (turn completed) > green (working) > grey (idle/acknowledged)
-    const now = Date.now();
     if (direction === 'input') {
       // Ignore terminal mouse clicks, focus-in/out events, and escape sequences so clicking into the terminal doesn't flash green
       const isControlOrMouse = /^\x1b/.test(rawChunk);
