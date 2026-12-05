@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Settings,
   RefreshCw,
@@ -9,6 +9,8 @@ import {
   Server,
   Menu,
   CheckSquare,
+  RotateCw,
+  Power,
 } from 'lucide-react';
 import CircularTracker from './CircularTracker.jsx';
 
@@ -51,8 +53,32 @@ export default function TopBar({
   onOpenPalette,
   onOpenSettings,
   onRefresh,
+  onRestartAllWorkers,
+  onRestartEverything,
+  restartingAll = false,
+  busyWorkerCount = 0,
   compacting,
 }) {
+  const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
+  const refreshMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!refreshMenuOpen) return;
+    const onDocClick = (e) => {
+      if (refreshMenuRef.current && !refreshMenuRef.current.contains(e.target)) {
+        setRefreshMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setRefreshMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [refreshMenuOpen]);
   const cfg = usage?.config || {
     autocompactEnabled: true,
     autocompactThresholdPct: 80,
@@ -180,9 +206,72 @@ export default function TopBar({
           {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
           <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
         </button>
-        <button type="button" className="icon-btn" onClick={onRefresh} title="Refresh projects & tmux sessions">
-          <RefreshCw size={15} />
-        </button>
+        <div className="refresh-menu-wrap" ref={refreshMenuRef}>
+          <button
+            type="button"
+            className={`icon-btn ${refreshMenuOpen ? 'active' : ''}`}
+            disabled={restartingAll}
+            onClick={() => setRefreshMenuOpen((v) => !v)}
+            title="Refresh view or restart KLI server & agy workers"
+          >
+            <RefreshCw size={15} className={restartingAll ? 'spin-icon' : ''} />
+          </button>
+          {refreshMenuOpen && (
+            <div className="refresh-dropdown" role="menu">
+              <button
+                type="button"
+                className="refresh-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setRefreshMenuOpen(false);
+                  onRefresh?.();
+                }}
+              >
+                <RefreshCw size={13} />
+                <div className="refresh-menu-text">
+                  <span>Refresh View</span>
+                  <small>Sync projects, sessions & ports</small>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="refresh-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setRefreshMenuOpen(false);
+                  onRestartAllWorkers?.();
+                }}
+              >
+                <RotateCw size={13} />
+                <div className="refresh-menu-text">
+                  <span>Restart All agy Workers</span>
+                  <small>
+                    Reloads MCP tools & rules (--continue)
+                    {busyWorkerCount > 0 ? ` · ${busyWorkerCount} busy` : ''}
+                  </small>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="refresh-menu-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setRefreshMenuOpen(false);
+                  onRestartEverything?.();
+                }}
+              >
+                <Power size={13} />
+                <div className="refresh-menu-text">
+                  <span>Restart Everything</span>
+                  <small>
+                    Restart KLI server + all agy workers
+                    {busyWorkerCount > 0 ? ` · ${busyWorkerCount} busy` : ''}
+                  </small>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
         <button type="button" className="icon-btn" onClick={onOpenSettings} title="Settings & Remote Auth">
           <Settings size={15} />
         </button>

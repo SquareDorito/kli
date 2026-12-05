@@ -29,6 +29,7 @@ import {
   killTmuxSession,
   killProjectSessions,
   restartTmuxSession,
+  restartAllAgyWorkers,
   restoreSavedSessions,
   sendKeysToSession,
   sendCompactCommand,
@@ -332,6 +333,41 @@ app.post('/api/sessions/resume', async (req, res) => {
       broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
     }
     res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/restart-all', async (req, res) => {
+  try {
+    const skipBusy = Boolean(req.body?.skipBusy);
+    const result = await restartAllAgyWorkers({ skipBusy, usageTracker });
+    broadcastEvent({ type: 'sessions-restarted', ...result });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/restart', async (req, res) => {
+  try {
+    const restartWorkers = req.body?.restartWorkers !== false;
+    const skipBusy = Boolean(req.body?.skipBusy);
+    let workers = { restarted: [], skipped: [], failed: [], totalAgy: 0 };
+    if (restartWorkers) {
+      workers = await restartAllAgyWorkers({ skipBusy, usageTracker });
+      broadcastEvent({ type: 'sessions-restarted', ...workers });
+    }
+    res.json({ ok: true, serverRestarting: true, workers });
+    setTimeout(() => {
+      try {
+        devLogMonitor.stop();
+        server.close(() => process.exit(0));
+      } catch {
+        process.exit(0);
+      }
+      setTimeout(() => process.exit(0), 1000).unref();
+    }, 300);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

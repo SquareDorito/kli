@@ -435,6 +435,32 @@ export async function restartTmuxSession(tmuxName) {
   return res;
 }
 
+export async function restartAllAgyWorkers({ skipBusy = false, usageTracker = null } = {}) {
+  const sessions = await listTmuxSessions();
+  const agySessions = sessions.filter((s) => (s.kind || 'agy') === 'agy');
+  const snap = usageTracker ? usageTracker.getSnapshot() : null;
+
+  const restarted = [];
+  const skipped = [];
+  const failed = [];
+
+  for (const sess of agySessions) {
+    const isBusy = snap?.sessions?.[sess.tmuxName]?.status === 'green';
+    if (skipBusy && isBusy) {
+      skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'busy' });
+      continue;
+    }
+    try {
+      await restartTmuxSession(sess.tmuxName);
+      restarted.push({ tmuxName: sess.tmuxName, label: sess.label, backend: sess.backend || 'tmux' });
+    } catch (err) {
+      failed.push({ tmuxName: sess.tmuxName, label: sess.label, error: err.message });
+    }
+  }
+
+  return { restarted, skipped, failed, totalAgy: agySessions.length };
+}
+
 let restoreInFlight = null;
 
 /**

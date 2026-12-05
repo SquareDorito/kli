@@ -97,6 +97,7 @@ export default function App() {
     }
   });
   const [compacting, setCompacting] = useState(false);
+  const [restartingAll, setRestartingAll] = useState(false);
   const [toast, setToast] = useState(null);
   const [preferredBackend, setPreferredBackend] = useState(() => {
     try {
@@ -399,6 +400,8 @@ export default function App() {
             setSessions((prev) =>
               prev.map((s) => (s.tmuxName === msg.tmuxName ? { ...s, label: msg.label } : s))
             );
+          } else if (msg.type === 'sessions-restarted') {
+            refreshAll();
           } else if (msg.type === 'sessions-restored' && Array.isArray(msg.resumed) && msg.resumed.length > 0) {
             refreshAll();
             showToast(
@@ -516,6 +519,99 @@ export default function App() {
     }
     await refreshAll();
     showToast(`Closed tmux session`);
+  };
+
+  const busyAgyWorkerCount = useMemo(
+    () =>
+      sessions.filter(
+        (s) => (s.kind || 'agy') === 'agy' && usage?.sessions?.[s.tmuxName]?.status === 'green'
+      ).length,
+    [sessions, usage]
+  );
+
+  const handleRestartAllWorkers = async () => {
+    const agyCount = sessions.filter((s) => (s.kind || 'agy') === 'agy').length;
+    if (agyCount === 0) {
+      showToast('No running agy workers to restart');
+      return;
+    }
+    const busyNote =
+      busyAgyWorkerCount > 0
+        ? `\n\nNote: ${busyAgyWorkerCount} worker${busyAgyWorkerCount === 1 ? ' is' : 's are'} currently busy (green).`
+        : '';
+    if (
+      !window.confirm(
+        `Restart all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} with --continue so they pick up updated rules & MCP tools? (Dev servers stay running.)${busyNote}`
+      )
+    ) {
+      return;
+    }
+    setRestartingAll(true);
+    try {
+      const res = await fetch('/api/sessions/restart-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skipBusy: false }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to restart workers');
+      await refreshAll();
+      const n = data.restarted?.length || 0;
+      const failNote = data.failed?.length ? ` (${data.failed.length} failed)` : '';
+      showToast(`Restarted ${n} agy worker${n === 1 ? '' : 's'}${failNote}`);
+    } catch (err) {
+      showToast(`Restart failed: ${err.message}`);
+    } finally {
+      setRestartingAll(false);
+    }
+  };
+
+  const handleRestartEverything = async () => {
+    const agyCount = sessions.filter((s) => (s.kind || 'agy') === 'agy').length;
+    const busyNote =
+      busyAgyWorkerCount > 0
+        ? `\n\nWarning: ${busyAgyWorkerCount} worker${busyAgyWorkerCount === 1 ? ' is' : 's are'} currently busy (green).`
+        : '';
+    if (
+      !window.confirm(
+        `Restart KLI server and all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} (--continue) to pick up all code, rule & MCP changes?${busyNote}`
+      )
+    ) {
+      return;
+    }
+    setRestartingAll(true);
+    try {
+      const res = await fetch('/api/system/restart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restartWorkers: true, skipBusy: false }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to restart KLI');
+      const n = data.workers?.restarted?.length || 0;
+      showToast(`Restarted ${n} worker${n === 1 ? '' : 's'} · Rebooting KLI server…`);
+
+      // Wait briefly for old server to exit, then poll /api/health until launchd brings it back
+      await new Promise((r) => setTimeout(r, 1200));
+      const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        try {
+          const h = await fetch('/api/health', { cache: 'no-store' });
+          if (h.ok) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // still restarting
+        }
+        await new Promise((r) => setTimeout(r, 900));
+      }
+      showToast('Server took longer than expected — refresh manually');
+    } catch (err) {
+      showToast(`Restart failed: ${err.message}`);
+    } finally {
+      setRestartingAll(false);
+    }
   };
 
   const handleRestartSession = async (tmuxName) => {
@@ -812,6 +908,10 @@ export default function App() {
         onOpenPalette={() => setShowPalette(true)}
         onOpenSettings={() => setShowUsageSettings(true)}
         onRefresh={refreshAll}
+        onRestartAllWorkers={handleRestartAllWorkers}
+        onRestartEverything={handleRestartEverything}
+        restartingAll={restartingAll}
+        busyWorkerCount={busyAgyWorkerCount}
         compacting={compacting}
       />
 

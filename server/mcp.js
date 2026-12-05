@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -13,7 +14,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const KLI_URL = (process.env.KLI_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const KLI_AUTH_TOKEN = process.env.KLI_AUTH_TOKEN || '';
-const KLI_CALLER_SESSION = process.env.KLI_CALLER_SESSION || process.env.KLI_SESSION_NAME || '';
+
+function resolveCallerSession() {
+  const fromEnv = (process.env.KLI_CALLER_SESSION || process.env.KLI_SESSION_NAME || '').trim();
+  if (fromEnv) return fromEnv;
+  if (process.env.TMUX) {
+    try {
+      const detected = execFileSync('tmux', ['display-message', '-p', '#S'], {
+        timeout: 1500,
+        encoding: 'utf-8',
+      }).trim();
+      if (detected.startsWith('kli_')) return detected;
+    } catch {
+      // ignore if tmux lookup fails
+    }
+  }
+  return '';
+}
+
+const KLI_CALLER_SESSION = resolveCallerSession();
 
 function buildAuthHeaders() {
   const headers = { 'Content-Type': 'application/json' };
