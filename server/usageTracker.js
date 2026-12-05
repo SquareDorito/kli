@@ -1,6 +1,73 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
+
+const execFileAsync = promisify(execFile);
+const AGY_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity-cli');
+const AGY_SUMMARIES_DB = path.join(AGY_DATA_DIR, 'conversation_summaries.db');
+const AGY_BRAIN_DIR = path.join(AGY_DATA_DIR, 'brain');
+
+function inferContextWindowTokens(modelName) {
+  const m = String(modelName || '').toLowerCase();
+  if (m.includes('gemini')) return 1_000_000;
+  if (m.includes('claude')) return 200_000;
+  if (m.includes('gpt-5') || m.includes('o3') || m.includes('o4')) return 200_000;
+  return 200_000;
+}
+
+async function readLatestTranscriptContext(conversationId) {
+  const transcriptPath = path.join(
+    AGY_BRAIN_DIR,
+    conversationId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl'
+  );
+  let handle = null;
+  try {
+    const st = await fs.promises.stat(transcriptPath);
+    if (!st.isFile() || st.size === 0) return null;
+    const readSize = Math.min(st.size, 96 * 1024);
+    const offset = Math.max(0, st.size - readSize);
+    handle = await fs.promises.open(transcriptPath, 'r');
+    const buf = Buffer.alloc(readSize);
+    const { bytesRead } = await handle.read(buf, 0, readSize, offset);
+    const text = buf.subarray(0, bytesRead).toString('utf-8');
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line || !line.startsWith('{') || !line.includes('input_tokens')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry.type !== 'PLANNER_RESPONSE' && entry.type !== 'CHECKPOINT') continue;
+        const inputTok = Number(entry.input_tokens || 0);
+        const cacheTok = Number(entry.cache_read_tokens || 0);
+        const outputTok = Number(entry.output_tokens || 0);
+        const total = inputTok + cacheTok + outputTok;
+        if (total > 0) {
+          return {
+            contextTokens: total,
+            model: entry.model || null,
+            conversationId,
+            mtimeMs: st.mtimeMs,
+          };
+        }
+      } catch {
+        // partial first line or malformed json
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const USAGE_FILE = path.join(DATA_DIR, 'usage.json');
@@ -405,9 +472,12 @@ class UsageTracker extends EventEmitter {
     }
 
     // 5. Detect model name hints
-    const modelMatch = clean.match(/\b(gemini-[a-z0-9.-]+|claude-[a-z0-9.-]+)\b/i);
+    const modelMatch = clean.match(
+      /\b(gemini-[a-z0-9.-]+|claude-[a-z0-9.-]+|Gemini\s+\d+(?:\.\d+)?\s+[A-Za-z]+|Claude\s+[A-Za-z]+\s+\d+(?:\.\d+)?)\b/i
+    );
     if (modelMatch && modelMatch[1]) {
-      sess.model = modelMatch[1];
+      sess.model = modelMatch[1].trim();
+      sess.contextWindowTokens = inferContextWindowTokens(sess.model);
       changed = true;
     }
 
@@ -421,8 +491,25 @@ class UsageTracker extends EventEmitter {
       }
     }
 
-    // 7. Detect compaction confirmation
-    if (/(?:compacted|conversation compacted|context compacted)/i.test(clean)) {
+    // 7. Detect compaction confirmation (including agy's "context 104.7k → ~18.3k" line)
+    const compactDetail = clean.match(
+      /context\s+(\d+(?:\.\d+)?)\s*([kKmM])?\s*(?:→|->)\s*~?(\d+(?:\.\d+)?)\s*([kKmM])?/i
+    );
+    if (compactDetail) {
+      const mult = (u) =>
+        u && u.toLowerCase() === 'm' ? 1_000_000 : u && u.toLowerCase() === 'k' ? 1_000 : 1;
+      const afterTok = Math.round(parseFloat(compactDetail[3]) * mult(compactDetail[4]));
+      if (Number.isFinite(afterTok) && afterTok > 0) {
+        const win = sess.contextWindowTokens || inferContextWindowTokens(sess.model);
+        sess.contextWindowTokens = win;
+        sess.contextTokens = afterTok;
+        sess.contextPct = Math.min(100, Math.round((afterTok / win) * 1000) / 10);
+        sess.source = 'parsed';
+        sess.compactions += 1;
+        sess.lastCompactAt = Date.now();
+        changed = true;
+      }
+    } else if (/(?:conversation compacted|context compacted)/i.test(clean)) {
       const win = sess.contextWindowTokens || FALLBACK_CONTEXT_WINDOW;
       sess.contextTokens = Math.round(sess.contextTokens * 0.22);
       sess.contextPct = Math.min(100, Math.round((sess.contextTokens / win) * 1000) / 10);
@@ -723,6 +810,137 @@ class UsageTracker extends EventEmitter {
       this.emit('update', this.getSnapshot());
     }
     return changed;
+  }
+
+  /**
+   * Syncs real per-worker context window usage from agy's local conversation_summaries.db
+   * and per-conversation transcript.jsonl (PLANNER_RESPONSE / CHECKPOINT token counts).
+   */
+  async syncAgyContexts(sessions) {
+    if (!Array.isArray(sessions) || sessions.length === 0) return false;
+    if (!fs.existsSync(AGY_SUMMARIES_DB)) return false;
+
+    const agySessions = sessions.filter((s) => (s.kind || 'agy') === 'agy' && !s.suspended);
+    if (agySessions.length === 0) return false;
+
+    let rows = [];
+    try {
+      const { stdout } = await execFileAsync(
+        'sqlite3',
+        [
+          `file:${AGY_SUMMARIES_DB}?immutable=1`,
+          "SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != '' ORDER BY last_modified_time DESC LIMIT 60;",
+        ],
+        { timeout: 3000 }
+      );
+      rows = stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const sep = line.indexOf('|');
+          if (sep === -1) return null;
+          const id = line.slice(0, sep).trim();
+          const urisRaw = line.slice(sep + 1).trim();
+          let uris = [];
+          try {
+            const parsed = JSON.parse(urisRaw);
+            if (Array.isArray(parsed)) uris = parsed;
+          } catch {
+            // fallback substring match
+            uris = [urisRaw];
+          }
+          const paths = uris.map((u) =>
+            String(u || '')
+              .replace(/^file:\/\//i, '')
+              .replace(/\/+$/, '')
+          );
+          return { id, paths };
+        })
+        .filter(Boolean);
+    } catch {
+      return false;
+    }
+
+    if (rows.length === 0) return false;
+
+    // Map each projectPath -> most recent conversation IDs
+    const convsByPath = new Map();
+    for (const row of rows) {
+      for (const p of row.paths) {
+        if (!p) continue;
+        if (!convsByPath.has(p)) convsByPath.set(p, []);
+        convsByPath.get(p).push(row.id);
+      }
+    }
+
+    let anyChanged = false;
+    const now = Date.now();
+    const cfg = this.state.config;
+
+    // Group sessions by normalized projectPath so if a project has 1 worker it gets the newest
+    // conversation; if multiple workers share a projectPath, assign distinct recent conversations
+    const sessionsByPath = new Map();
+    for (const sess of agySessions) {
+      const p = String(sess.projectPath || sess.currentPath || '').replace(/\/+$/, '');
+      if (!p) continue;
+      if (!sessionsByPath.has(p)) sessionsByPath.set(p, []);
+      sessionsByPath.get(p).push(sess);
+    }
+
+    for (const [projPath, group] of sessionsByPath.entries()) {
+      const convIds = convsByPath.get(projPath);
+      if (!convIds || convIds.length === 0) continue;
+
+      for (let idx = 0; idx < group.length; idx += 1) {
+        const s = group[idx];
+        const convId = convIds[idx] || convIds[0];
+        const info = await readLatestTranscriptContext(convId);
+        if (!info) continue;
+
+        const tracked = this._ensureSession(s.tmuxName);
+        const nextModel = info.model || tracked.model;
+        const win = inferContextWindowTokens(nextModel);
+        const pct = Math.min(100, Math.round((info.contextTokens / win) * 1000) / 10);
+
+        if (
+          tracked.contextTokens !== info.contextTokens ||
+          tracked.contextWindowTokens !== win ||
+          tracked.contextPct !== pct ||
+          tracked.source !== 'parsed' ||
+          (nextModel && tracked.model !== nextModel)
+        ) {
+          tracked.contextTokens = info.contextTokens;
+          tracked.contextWindowTokens = win;
+          tracked.contextPct = pct;
+          if (nextModel) tracked.model = nextModel;
+          tracked.source = 'parsed';
+          anyChanged = true;
+        }
+
+        if (
+          cfg.autocompactEnabled &&
+          tracked.source === 'parsed' &&
+          tracked.status !== 'green' &&
+          tracked.contextPct >= cfg.autocompactThresholdPct &&
+          now - (tracked.lastInputAt || 0) > 15_000 &&
+          now - (tracked.lastCompactAt || 0) > cfg.autocompactCooldownSec * 1000
+        ) {
+          tracked.lastCompactAt = now;
+          this.emit('autocompact-trigger', {
+            tmuxName: s.tmuxName,
+            contextPct: tracked.contextPct,
+            thresholdPct: cfg.autocompactThresholdPct,
+          });
+        }
+      }
+    }
+
+    if (anyChanged) {
+      this._scheduleSave();
+      this.emit('update', this.getSnapshot());
+    }
+    return anyChanged;
   }
 
   getSnapshot(activeSessionName = null) {

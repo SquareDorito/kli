@@ -131,7 +131,34 @@ export async function listTmuxSessions() {
     tmuxBackend.listSessions(metaAll),
     rexBackend.listSessions(metaAll),
   ]);
-  return [...tmuxSessions, ...rexSessions];
+  const live = [...tmuxSessions, ...rexSessions];
+  const liveNames = new Set(live.map((s) => s.tmuxName));
+  const suspended = [];
+
+  for (const [tmuxName, meta] of Object.entries(metaAll)) {
+    if (!tmuxName.startsWith(SESSION_PREFIX) || !meta || !meta.suspended) continue;
+    if (liveNames.has(tmuxName)) continue;
+    suspended.push({
+      tmuxName,
+      label: meta.label || tmuxName.replace(SESSION_PREFIX, ''),
+      projectId: meta.projectId || null,
+      projectPath: meta.projectPath || null,
+      kind: meta.kind || 'agy',
+      model: meta.model || 'default',
+      mode: meta.mode || 'auto',
+      effort: meta.effort || 'medium',
+      sandbox: Boolean(meta.sandbox),
+      backend: getBackendForMeta(meta),
+      attached: false,
+      suspended: true,
+      suspendedAt: meta.suspendedAt || null,
+      createdAt: meta.createdAt || null,
+      currentPath: meta.projectPath || null,
+      currentCommand: 'sleeping',
+    });
+  }
+
+  return [...live, ...suspended];
 }
 
 async function buildLaunchSpec({
@@ -221,9 +248,10 @@ export async function createTmuxSession({
 
   const maxWorkers = Number(process.env.KLI_MAX_WORKERS || 16);
   const currentSessions = await listTmuxSessions();
-  if (Number.isFinite(maxWorkers) && maxWorkers > 0 && currentSessions.length >= maxWorkers) {
+  const liveCount = currentSessions.filter((s) => !s.suspended).length;
+  if (Number.isFinite(maxWorkers) && maxWorkers > 0 && liveCount >= maxWorkers) {
     throw new Error(
-      `Worker limit reached (${currentSessions.length}/${maxWorkers}). Kill an unused worker or raise KLI_MAX_WORKERS.`
+      `Worker limit reached (${liveCount}/${maxWorkers}). Kill or sleep an unused worker, or raise KLI_MAX_WORKERS.`
     );
   }
 
@@ -340,6 +368,127 @@ export async function killTmuxSession(tmuxName) {
   delete all[tmuxName];
   saveSessionMeta(all);
   return { killed: tmuxName };
+}
+
+export async function suspendTmuxSession(tmuxName) {
+  if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
+    throw new Error('Invalid KLI session name');
+  }
+  const meta = getSessionMeta(tmuxName);
+  if (!meta) {
+    throw new Error('Worker metadata not found');
+  }
+  const { driver, id } = await resolveSessionTarget(tmuxName);
+  await driver.killSession(id);
+  updateSessionMeta(tmuxName, {
+    suspended: true,
+    suspendedAt: new Date().toISOString(),
+  });
+  return { suspended: tmuxName, label: meta.label || tmuxName };
+}
+
+export async function wakeTmuxSession(tmuxName) {
+  if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
+    throw new Error('Invalid KLI session name');
+  }
+  const meta = getSessionMeta(tmuxName);
+  if (!meta) {
+    throw new Error('Worker metadata not found');
+  }
+
+  const liveSessions = await listTmuxSessions();
+  const alreadyLive = liveSessions.find((s) => s.tmuxName === tmuxName && !s.suspended);
+  if (alreadyLive) {
+    if (meta.suspended) {
+      updateSessionMeta(tmuxName, { suspended: false, suspendedAt: null });
+    }
+    return { woke: tmuxName, alreadyRunning: true, session: alreadyLive };
+  }
+
+  const cwd =
+    meta.projectPath && fs.existsSync(meta.projectPath) ? meta.projectPath : process.cwd();
+  const kind = meta.kind || 'agy';
+  const backend = getBackendForMeta(meta);
+
+  const { launchScript, tmuxCommand } = await buildLaunchSpec({
+    sessionName: tmuxName,
+    kind,
+    model: meta.model && meta.model !== 'default' ? meta.model : '',
+    mode: meta.mode || 'auto',
+    effort: meta.effort || 'medium',
+    sandbox: Boolean(meta.sandbox),
+    continueLast: kind === 'agy',
+    customCommand: meta.customCommand || '',
+  });
+
+  const sessionEnv = {
+    KLI_SESSION_NAME: tmuxName,
+    KLI_CALLER_SESSION: tmuxName,
+  };
+
+  if (backend === 'rex') {
+    const rexVer = await rexBackend.checkAvailable();
+    if (!rexVer) {
+      throw new Error('Rex CLI is not available on this machine');
+    }
+    const created = await rexBackend.createSession({
+      name: tmuxName,
+      rexLabel: meta.label || tmuxName,
+      cwd,
+      launchScript,
+      env: sessionEnv,
+    });
+    updateSessionMeta(tmuxName, {
+      rexSessionId: created.rexSessionId,
+      suspended: false,
+      suspendedAt: null,
+      resumedAt: new Date().toISOString(),
+    });
+  } else {
+    await tmuxBackend.createSession({
+      name: tmuxName,
+      cwd,
+      launchCmd: tmuxCommand,
+      env: sessionEnv,
+      applyConf: true,
+    });
+    updateSessionMeta(tmuxName, {
+      suspended: false,
+      suspendedAt: null,
+      resumedAt: new Date().toISOString(),
+    });
+  }
+
+  return { woke: tmuxName, label: meta.label || tmuxName, backend };
+}
+
+export async function suspendIdleWorkers({ excludeTmuxName = null, usageTracker = null } = {}) {
+  const sessions = await listTmuxSessions();
+  const liveAgy = sessions.filter((s) => (s.kind || 'agy') === 'agy' && !s.suspended);
+  const snap = usageTracker ? usageTracker.getSnapshot() : null;
+
+  const suspended = [];
+  const skipped = [];
+
+  for (const sess of liveAgy) {
+    if (excludeTmuxName && sess.tmuxName === excludeTmuxName) {
+      skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'active' });
+      continue;
+    }
+    const status = snap?.sessions?.[sess.tmuxName]?.status;
+    if (status === 'green') {
+      skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'busy' });
+      continue;
+    }
+    try {
+      await suspendTmuxSession(sess.tmuxName);
+      suspended.push({ tmuxName: sess.tmuxName, label: sess.label });
+    } catch (err) {
+      skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: err.message });
+    }
+  }
+
+  return { suspended, skipped };
 }
 
 export async function killProjectSessions({ projectId, projectPath = null } = {}) {
@@ -482,9 +631,9 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
     }
 
     const liveSessions = await listTmuxSessions();
-    const liveNames = new Set(liveSessions.map((s) => s.tmuxName));
+    const liveNames = new Set(liveSessions.filter((s) => !s.suspended).map((s) => s.tmuxName));
     const maxWorkers = Number(process.env.KLI_MAX_WORKERS || 16);
-    let runningCount = liveSessions.length;
+    let runningCount = liveNames.size;
 
     const resumed = [];
     const skipped = [];
@@ -492,6 +641,10 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
     let appliedTmuxConf = false;
 
     for (const [tmuxName, meta] of entries) {
+      if (meta.suspended) {
+        skipped.push({ tmuxName, reason: 'suspended' });
+        continue;
+      }
       if (liveNames.has(tmuxName)) {
         skipped.push({ tmuxName, reason: 'already_running' });
         continue;
@@ -605,6 +758,7 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
   const snap = usageTracker.getSnapshot();
   await Promise.all(
     sessions.map(async (sess) => {
+      if (sess.suspended) return;
       try {
         const captured = await captureSessionPane(sess.tmuxName, {
           lines: 25,

@@ -12,6 +12,7 @@ import {
   AlertCircle,
   RotateCw,
   Pencil,
+  Moon,
 } from 'lucide-react';
 
 export default function ProjectSidebar({
@@ -35,6 +36,8 @@ export default function ProjectSidebar({
   onDeleteProject,
   onRenameProject,
   onKillSession,
+  onSuspendSession,
+  onSuspendIdleWorkers,
   onRestartSession,
   onReorderProjects,
   onReorderWorkers,
@@ -125,7 +128,20 @@ export default function ProjectSidebar({
 
       <div className="sidebar-section-header">
         <span>Projects</span>
-        <span>{sessions.length} live</span>
+        <span className="sidebar-section-meta">
+          <span>{sessions.filter((s) => !s.suspended).length} live</span>
+          {sessions.filter((s) => !s.suspended && (s.kind || 'agy') === 'agy').length >= 2 && (
+            <button
+              type="button"
+              className="sidebar-sleep-btn"
+              title="Sleep idle workers to free RAM (click any sleeping worker to wake with --continue)"
+              onClick={() => onSuspendIdleWorkers?.()}
+            >
+              <Moon size={10} />
+              <span>Sleep idle</span>
+            </button>
+          )}
+        </span>
       </div>
 
       <div className="sidebar-scroll">
@@ -331,25 +347,35 @@ export default function ProjectSidebar({
                             setDragOverWorker(null);
                           }}
                           className={`session-item compact ${isActive ? 'active' : ''} ${
-                            dragOverWorker === sess.tmuxName ? 'drag-over' : ''
-                          }`}
+                            sess.suspended ? 'suspended' : ''
+                          } ${dragOverWorker === sess.tmuxName ? 'drag-over' : ''}`}
                           onClick={() => onSelectSession(sess.tmuxName)}
                         >
-                          <span
-                            className={`session-live-dot status-${workerStatus}`}
-                            title={
-                              workerStatus === 'red'
-                                ? 'Action required or failure'
-                                : workerStatus === 'blue'
-                                ? 'Turn completed (click to acknowledge)'
-                                : workerStatus === 'green'
-                                ? 'Working'
-                                : workerStatus === 'bg'
-                                ? 'Background task running (main worker idle)'
-                                : 'Idle / acknowledged'
-                            }
-                          />
-                          <Terminal size={11} style={{ flexShrink: 0, opacity: 0.75 }} />
+                          {sess.suspended ? (
+                            <Moon
+                              size={11}
+                              style={{ flexShrink: 0, opacity: 0.7, color: 'var(--accent-sky)' }}
+                              title="Sleeping (click to wake with --continue)"
+                            />
+                          ) : (
+                            <>
+                              <span
+                                className={`session-live-dot status-${workerStatus}`}
+                                title={
+                                  workerStatus === 'red'
+                                    ? 'Action required or failure'
+                                    : workerStatus === 'blue'
+                                    ? 'Turn completed (click to acknowledge)'
+                                    : workerStatus === 'green'
+                                    ? 'Working'
+                                    : workerStatus === 'bg'
+                                    ? 'Background task running (main worker idle)'
+                                    : 'Idle / acknowledged'
+                                }
+                              />
+                              <Terminal size={11} style={{ flexShrink: 0, opacity: 0.75 }} />
+                            </>
+                          )}
                           <span className="session-label" title={sess.tmuxName}>
                             {displayLabel}
                           </span>
@@ -358,7 +384,7 @@ export default function ProjectSidebar({
                               rex
                             </span>
                           )}
-                          {sess.paneCount > 1 && (
+                          {sess.paneCount > 1 && !sess.suspended && (
                             <span
                               className="session-pane-tag"
                               title={`${sess.paneCount} tmux panes (${sess.agyPaneCount || 0} running agy)`}
@@ -367,18 +393,39 @@ export default function ProjectSidebar({
                               {sess.paneCount}p
                             </span>
                           )}
-                          <span className="session-mode-tag">{sess.mode || 'auto'}</span>
-                          <button
-                            type="button"
-                            className="mini-icon-btn"
-                            title={`Restart worker ${displayLabel}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRestartSession?.(sess.tmuxName);
-                            }}
-                          >
-                            <RotateCw size={10} />
-                          </button>
+                          {sess.suspended ? (
+                            <span className="session-sleep-tag" title="Click to wake">
+                              sleep
+                            </span>
+                          ) : (
+                            <span className="session-mode-tag">{sess.mode || 'auto'}</span>
+                          )}
+                          {!sess.suspended && (sess.kind || 'agy') === 'agy' && (
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              title={`Sleep worker ${displayLabel} (free RAM)`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSuspendSession?.(sess.tmuxName);
+                              }}
+                            >
+                              <Moon size={10} />
+                            </button>
+                          )}
+                          {!sess.suspended && (
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              title={`Restart worker ${displayLabel}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRestartSession?.(sess.tmuxName);
+                              }}
+                            >
+                              <RotateCw size={10} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="mini-icon-btn danger"

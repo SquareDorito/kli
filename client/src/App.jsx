@@ -200,7 +200,8 @@ export default function App() {
       });
       setActiveSessionName((prev) => {
         if (prev && nextSessions.some((s) => s.tmuxName === prev)) return prev;
-        return nextSessions[0]?.tmuxName || null;
+        const firstWorker = nextSessions.find((s) => s.kind !== 'server' && !s.suspended);
+        return firstWorker?.tmuxName || nextSessions[0]?.tmuxName || null;
       });
     } catch {
       // backend may still be starting
@@ -220,6 +221,13 @@ export default function App() {
   const orderedSessions = useMemo(
     () => sortByOrder(sessions, tabOrder, (s) => s.tmuxName),
     [sessions, tabOrder]
+  );
+
+  // Hide KLI-managed dev server sessions from the main sidebar & worker shortcuts
+  // (they remain managed under the hood in Local Servers and viewable via "Logs")
+  const visibleWorkerSessions = useMemo(
+    () => orderedSessions.filter((s) => s.kind !== 'server'),
+    [orderedSessions]
   );
 
   const orderedProjects = useMemo(
@@ -314,7 +322,7 @@ export default function App() {
             idx === -1 ? 0 : (idx + delta + orderedProjects.length) % orderedProjects.length;
           const nextProj = orderedProjects[nextIdx];
           setSelectedProjectId(nextProj.id);
-          const projSess = orderedSessions.find(
+          const projSess = visibleWorkerSessions.find(
             (s) => s.projectId === nextProj.id || (!s.projectId && s.projectPath === nextProj.path)
           );
           if (projSess) {
@@ -327,10 +335,10 @@ export default function App() {
             orderedProjects[0]?.id;
           const curProj = orderedProjects.find((p) => p.id === curProjId);
           const projWorkers = curProj
-            ? orderedSessions.filter(
+            ? visibleWorkerSessions.filter(
                 (s) => s.projectId === curProj.id || (!s.projectId && s.projectPath === curProj.path)
               )
-            : orderedSessions;
+            : visibleWorkerSessions;
           if (projWorkers.length < 2) return;
           e.preventDefault();
           e.stopPropagation();
@@ -346,6 +354,7 @@ export default function App() {
   }, [
     orderedProjects,
     orderedSessions,
+    visibleWorkerSessions,
     selectedProjectId,
     activeSessionName,
     showPalette,
@@ -519,6 +528,48 @@ export default function App() {
     }
     await refreshAll();
     showToast(`Closed tmux session`);
+  };
+
+  const handleSuspendSession = async (tmuxName) => {
+    const target = sessions.find((s) => s.tmuxName === tmuxName);
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(tmuxName)}/suspend`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to sleep worker');
+      if (activeSessionName === tmuxName) {
+        const nextLive = visibleWorkerSessions.find(
+          (s) => s.tmuxName !== tmuxName && !s.suspended
+        );
+        setActiveSessionName(nextLive?.tmuxName || null);
+      }
+      await refreshAll();
+      showToast(`Put ${target?.label || 'worker'} to sleep`);
+    } catch (err) {
+      showToast(`Sleep failed: ${err.message}`);
+    }
+  };
+
+  const handleSuspendIdleWorkers = async () => {
+    try {
+      const res = await fetch('/api/sessions/suspend-idle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activeSessionName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to sleep idle workers');
+      await refreshAll();
+      const n = data.suspended?.length || 0;
+      if (n === 0) {
+        showToast('No other idle workers to sleep');
+      } else {
+        showToast(`Put ${n} idle worker${n === 1 ? '' : 's'} to sleep (RAM freed)`);
+      }
+    } catch (err) {
+      showToast(`Sleep failed: ${err.message}`);
+    }
   };
 
   const busyAgyWorkerCount = useMemo(
@@ -756,9 +807,24 @@ export default function App() {
     showToast(`Renamed worker to ${label}`);
   };
 
-  const handleSelectSession = (tmuxName) => {
-    setActiveSessionName(tmuxName);
+  const handleSelectSession = async (tmuxName) => {
     const targetSess = sessions.find((s) => s.tmuxName === tmuxName);
+    if (targetSess?.suspended) {
+      showToast(`Waking ${targetSess.label || 'worker'}…`);
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(tmuxName)}/wake`, {
+          method: 'POST',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to wake worker');
+        await refreshAll();
+      } catch (err) {
+        showToast(`Wake failed: ${err.message}`);
+        return;
+      }
+    }
+
+    setActiveSessionName(tmuxName);
     if (targetSess) {
       const targetProj =
         projects.find((p) => p.id === targetSess.projectId) ||
@@ -926,7 +992,7 @@ export default function App() {
           width={sidebarWidth}
           mobileOpen={mobileSidebarOpen}
           projects={orderedProjects}
-          sessions={orderedSessions}
+          sessions={visibleWorkerSessions}
           usage={usage}
           selectedProjectId={selectedProjectId}
           activeSessionName={activeSessionName}
@@ -953,6 +1019,8 @@ export default function App() {
           onDeleteProject={handleDeleteProject}
           onRenameProject={handleRenameProject}
           onKillSession={handleKillSession}
+          onSuspendSession={handleSuspendSession}
+          onSuspendIdleWorkers={handleSuspendIdleWorkers}
           onRestartSession={handleRestartSession}
           onReorderProjects={handleReorderProjects}
           onReorderWorkers={handleReorderTabs}
@@ -976,6 +1044,8 @@ export default function App() {
           onPtyBackendChange={setPtyBackend}
           onSelectSession={handleSelectSession}
           onKillSession={handleKillSession}
+          onSuspendSession={handleSuspendSession}
+          onSuspendIdleWorkers={handleSuspendIdleWorkers}
           onRestartSession={handleRestartSession}
           onOpenInRex={handleOpenInRex}
           onRenameSession={handleRenameSession}

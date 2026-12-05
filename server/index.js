@@ -31,6 +31,9 @@ import {
   restartTmuxSession,
   restartAllAgyWorkers,
   restoreSavedSessions,
+  suspendTmuxSession,
+  wakeTmuxSession,
+  suspendIdleWorkers,
   sendKeysToSession,
   sendCompactCommand,
   getWorkerMessages,
@@ -422,6 +425,34 @@ app.get('/api/sessions/:tmuxName/output', async (req, res) => {
     const preferAgy = req.query.preferAgy !== '0' && req.query.preferAgy !== 'false';
     const data = await captureSessionPane(req.params.tmuxName, { lines, paneId, preferAgy });
     res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/suspend-idle', async (req, res) => {
+  try {
+    const excludeTmuxName = req.body?.activeSessionName || null;
+    const result = await suspendIdleWorkers({ excludeTmuxName, usageTracker });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/:tmuxName/suspend', async (req, res) => {
+  try {
+    const result = await suspendTmuxSession(req.params.tmuxName);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/:tmuxName/wake', async (req, res) => {
+  try {
+    const result = await wakeTmuxSession(req.params.tmuxName);
+    res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -996,6 +1027,24 @@ server.listen(PORT, () => {
     setInterval(() => {
       refreshQuotaFromAgy().catch(() => {});
     }, quotaPollMs);
+  }
+
+  const contextPollMs = Number(process.env.KLI_CONTEXT_POLL_MS ?? 15_000);
+  if (Number.isFinite(contextPollMs) && contextPollMs > 0) {
+    const pollContexts = async () => {
+      try {
+        const live = await listTmuxSessions();
+        await usageTracker.syncAgyContexts(live);
+      } catch {
+        // ignore transient sync errors
+      }
+    };
+    setTimeout(() => {
+      pollContexts().catch(() => {});
+    }, 3000);
+    setInterval(() => {
+      pollContexts().catch(() => {});
+    }, contextPollMs);
   }
 
   devLogMonitor.start();

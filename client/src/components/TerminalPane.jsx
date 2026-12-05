@@ -3,6 +3,8 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SearchAddon } from '@xterm/addon-search';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { WebglAddon } from '@xterm/addon-webgl';
 import {
   Terminal,
   Sparkles,
@@ -204,9 +206,10 @@ export default function TerminalPane({
 
     const pool = poolRef.current;
 
-    // Hide all other warm slots
+    // Hide all other warm slots and release their WebGL context so only 1 GPU context is active
     for (const [name, entry] of pool.entries()) {
       if (name !== tmuxName) {
+        entry.detachWebgl?.();
         entry.el.style.display = 'none';
       }
     }
@@ -257,9 +260,12 @@ export default function TerminalPane({
         }
       });
       const searchAddon = new SearchAddon();
+      const unicode11Addon = new Unicode11Addon();
       term.loadAddon(fitAddon);
       term.loadAddon(linksAddon);
       term.loadAddon(searchAddon);
+      term.loadAddon(unicode11Addon);
+      term.unicode.activeVersion = '11';
 
       const sessionProjectPath = activeSession.projectPath || activeProject?.path;
       const fileLinkDisposable = term.registerLinkProvider({
@@ -425,11 +431,44 @@ export default function TerminalPane({
       };
       slotEl.addEventListener('mouseup', handleMouseUpCopy);
 
+      let webglAddon = null;
+      let webglFailed = false;
+      const attachWebgl = () => {
+        if (disposed || webglAddon || webglFailed) return;
+        try {
+          const addon = new WebglAddon();
+          addon.onContextLoss(() => {
+            try {
+              addon.dispose();
+            } catch {
+              // ignore
+            }
+            if (webglAddon === addon) webglAddon = null;
+          });
+          term.loadAddon(addon);
+          webglAddon = addon;
+        } catch {
+          webglFailed = true;
+        }
+      };
+      const detachWebgl = () => {
+        if (!webglAddon) return;
+        const addon = webglAddon;
+        webglAddon = null;
+        try {
+          addon.dispose();
+        } catch {
+          // ignore
+        }
+      };
+
       entry = {
         el: slotEl,
         term,
         fitAddon,
         searchAddon,
+        attachWebgl,
+        detachWebgl,
         getWs: () => currentWs,
         lastUsedAt: Date.now(),
         dispose: () => {
@@ -440,6 +479,7 @@ export default function TerminalPane({
             writeRaf = null;
           }
           writeQueue = '';
+          detachWebgl();
           slotEl.removeEventListener('mouseup', handleMouseUpCopy);
           osc52Disposable.dispose();
           fileLinkDisposable.dispose();
@@ -459,6 +499,7 @@ export default function TerminalPane({
 
     // Show the active slot immediately
     entry.el.style.display = 'block';
+    entry.attachWebgl?.();
     entry.lastUsedAt = Date.now();
     xtermRef.current = entry.term;
     wsRef.current = entry.getWs();
