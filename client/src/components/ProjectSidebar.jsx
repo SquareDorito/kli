@@ -23,6 +23,8 @@ export default function ProjectSidebar({
   selectedProjectId,
   activeSessionName,
   envHealth,
+  preferredBackend = 'tmux',
+  onChangePreferredBackend,
   attentionSessions = {},
   portsBySession = {},
   onSelectProject,
@@ -351,6 +353,11 @@ export default function ProjectSidebar({
                           <span className="session-label" title={sess.tmuxName}>
                             {displayLabel}
                           </span>
+                          {sess.backend === 'rex' && (
+                            <span className="session-backend-tag rex" title="Running in Rex (synced to Rex.app & phone)">
+                              rex
+                            </span>
+                          )}
                           {sess.paneCount > 1 && (
                             <span
                               className="session-pane-tag"
@@ -425,8 +432,13 @@ export default function ProjectSidebar({
                     onClick={() => onSelectSession(sess.tmuxName)}
                   >
                     <span className={`session-live-dot status-${workerStatus}`} />
-                  <Terminal size={12} />
-                  <span className="session-label">{sess.label}</span>
+                    <Terminal size={12} />
+                    <span className="session-label">{sess.label}</span>
+                    {sess.backend === 'rex' && (
+                      <span className="session-backend-tag rex" title="Running in Rex">
+                        rex
+                      </span>
+                    )}
                   <button
                     type="button"
                     className="mini-icon-btn danger"
@@ -446,6 +458,28 @@ export default function ProjectSidebar({
       </div>
 
       <div className="sidebar-footer">
+        {envHealth?.rex && (
+          <div className="backend-toggle-row" title="Choose backend for new worker sessions">
+            <span className="backend-toggle-label">New workers</span>
+            <div className="backend-toggle" role="group" aria-label="Session backend">
+              <button
+                type="button"
+                className={`backend-toggle-btn ${preferredBackend === 'tmux' ? 'active' : ''}`}
+                onClick={() => onChangePreferredBackend?.('tmux')}
+              >
+                tmux
+              </button>
+              <button
+                type="button"
+                className={`backend-toggle-btn rex ${preferredBackend === 'rex' ? 'active' : ''}`}
+                onClick={() => onChangePreferredBackend?.('rex')}
+                title={`${envHealth.rex} — syncs to Rex.app & linked phone`}
+              >
+                rex
+              </button>
+            </div>
+          </div>
+        )}
         <div className="env-pills">
           <span className="env-pill">
             {envHealth?.tmux ? (

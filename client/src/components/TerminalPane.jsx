@@ -17,6 +17,7 @@ import {
   Copy,
   BookmarkPlus,
   RotateCw,
+  ExternalLink,
 } from 'lucide-react';
 import ClaudeStatusBar from './ClaudeStatusBar.jsx';
 
@@ -81,6 +82,7 @@ export default function TerminalPane({
   onSelectSession,
   onKillSession,
   onRestartSession,
+  onOpenInRex,
   onRenameSession,
   onReorderTabs,
   onQuickLaunch,
@@ -744,6 +746,17 @@ export default function TerminalPane({
         })()}
 
         <div className="terminal-quick-actions">
+          {activeSession.backend === 'rex' && (
+            <button
+              type="button"
+              className="open-rex-btn"
+              onClick={() => onOpenInRex?.(activeSession.tmuxName)}
+              title="Focus this session in Rex.app on your MacBook"
+            >
+              <ExternalLink size={11} />
+              <span>Open in Rex</span>
+            </button>
+          )}
           <button
             type="button"
             className="mini-icon-btn"

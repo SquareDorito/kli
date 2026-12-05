@@ -81,20 +81,50 @@ export function inspectProjectDevConfig(project) {
   };
 }
 
-export function buildDevLaunchCommand({ port, framework, devScript, customCommand }) {
-  const baseCmd = (customCommand || '').trim();
+export function buildDevLaunchCommand({
+  port,
+  framework,
+  devScript,
+  customCommand,
+  extraArgs = '',
+}) {
+  const baseCmd = String(customCommand || '').trim();
+  const extra = String(extraArgs || '').trim();
+  const extraClean = extra.replace(/^--\s+/, '').trim();
+
   if (baseCmd) {
-    return `PORT=${port} ${baseCmd}`;
+    return `PORT=${port} ${baseCmd}${extra ? ` ${extra}` : ''}`;
   }
   const script = String(devScript || '');
-  const hasExplicitPort = /(?:--port|-p)\s+\d+/i.test(script);
+  const hasExplicitPort = /(?:--port|-p)\s+\d+/i.test(script) || /(?:--port|-p)(?:\s|=)\d+/i.test(extraClean);
   if (framework === 'vite' && !hasExplicitPort && !/concurrently/i.test(script)) {
-    return `PORT=${port} npm run dev -- --port ${port} --strictPort`;
+    return `PORT=${port} npm run dev -- --port ${port} --strictPort${extraClean ? ` ${extraClean}` : ''}`;
   }
   if (framework === 'next' && !hasExplicitPort && !/concurrently/i.test(script)) {
-    return `PORT=${port} npm run dev -- -p ${port}`;
+    return `PORT=${port} npm run dev -- -p ${port}${extraClean ? ` ${extraClean}` : ''}`;
+  }
+  if (extraClean) {
+    return `PORT=${port} npm run dev -- ${extraClean}`;
   }
   return `PORT=${port} npm run dev`;
+}
+
+export function updateProjectDevConfig(projectId, { command, extraArgs, preferredPort } = {}) {
+  if (!projectId) throw new Error('Project ID is required');
+  const cfgMap = loadConfigMap();
+  const prev = cfgMap[projectId] || {};
+  const next = {
+    ...prev,
+    ...(command !== undefined ? { command: String(command || '').trim() } : {}),
+    ...(extraArgs !== undefined ? { extraArgs: String(extraArgs || '').trim() } : {}),
+    ...(preferredPort !== undefined
+      ? { preferredPort: preferredPort ? Number(preferredPort) : null }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  cfgMap[projectId] = next;
+  saveConfigMap(cfgMap);
+  return next;
 }
 
 export async function allocateFreePort({ preferredPort = null, excludePorts = new Set() } = {}) {
@@ -165,6 +195,7 @@ export async function discoverProjectDevServers(projects = []) {
       ...inspected,
       preferredPort: saved.preferredPort || null,
       savedCommand: saved.command || '',
+      savedExtraArgs: saved.extraArgs || '',
       runningServers,
       serverSessions: serverSessions.map((s) => ({
         tmuxName: s.tmuxName,
@@ -181,14 +212,18 @@ export async function discoverProjectDevServers(projects = []) {
   };
 }
 
-export async function startProjectDevServer(project, { port = null, command = '' } = {}) {
+export async function startProjectDevServer(
+  project,
+  { port = null, command = undefined, extraArgs = undefined } = {}
+) {
   if (!project || !project.path) {
     throw new Error('Project not found');
   }
   const inspected = inspectProjectDevConfig(project);
   const cfgMap = loadConfigMap();
   const saved = cfgMap[project.id] || {};
-  const cmdToUse = String(command || saved.command || '').trim();
+  const cmdToUse = String(command !== undefined ? command : saved.command || '').trim();
+  const extraToUse = String(extraArgs !== undefined ? extraArgs : saved.extraArgs || '').trim();
   if (!cmdToUse && !inspected.hasDevScript) {
     throw new Error(`No "dev" script found in ${project.name}/package.json (provide a custom command)`);
   }
@@ -207,6 +242,7 @@ export async function startProjectDevServer(project, { port = null, command = ''
   cfgMap[project.id] = {
     preferredPort: allocatedPort,
     command: cmdToUse,
+    extraArgs: extraToUse,
     updatedAt: new Date().toISOString(),
   };
   saveConfigMap(cfgMap);
@@ -216,6 +252,7 @@ export async function startProjectDevServer(project, { port = null, command = ''
     framework: inspected.framework,
     devScript: inspected.devScript,
     customCommand: cmdToUse,
+    extraArgs: extraToUse,
   });
 
   const session = await createTmuxSession({
@@ -226,6 +263,7 @@ export async function startProjectDevServer(project, { port = null, command = ''
     kind: 'server',
     customCommand: launchCommand,
     port: allocatedPort,
+    backend: 'tmux',
   });
 
   return {
@@ -234,6 +272,7 @@ export async function startProjectDevServer(project, { port = null, command = ''
     port: allocatedPort,
     url: `http://localhost:${allocatedPort}`,
     command: launchCommand,
+    extraArgs: extraToUse,
     session,
   };
 }
@@ -280,16 +319,19 @@ export async function stopProjectDevServer(project) {
   return { ok: true, projectId: project.id, stoppedPids, killedSessions, freedPorts };
 }
 
-export async function restartProjectDevServer(project, { port = null, command = '' } = {}) {
+export async function restartProjectDevServer(
+  project,
+  { port = null, command = undefined, extraArgs = undefined } = {}
+) {
   const stopResult = await stopProjectDevServer(project);
   const startPort = port || stopResult.freedPorts[0] || null;
-  const started = await startProjectDevServer(project, { port: startPort, command });
+  const started = await startProjectDevServer(project, { port: startPort, command, extraArgs });
   return { ...started, restarted: true, stoppedPids: stopResult.stoppedPids };
 }
 
 export async function moveProjectDevServer(
   project,
-  { newPort = null, fromPid = null, fromTmuxName = null, command = '' } = {}
+  { newPort = null, fromPid = null, fromTmuxName = null, command = undefined, extraArgs = undefined } = {}
 ) {
   if (!project) throw new Error('Project not found');
 
@@ -313,6 +355,7 @@ export async function moveProjectDevServer(
   const started = await startProjectDevServer(project, {
     port: newPort ? Number(newPort) : null,
     command,
+    extraArgs,
   });
   return { ...started, movedMode: 'restarted_in_kli' };
 }

@@ -13,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const KLI_URL = (process.env.KLI_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const KLI_AUTH_TOKEN = process.env.KLI_AUTH_TOKEN || '';
-const KLI_CALLER_SESSION = process.env.KLI_CALLER_SESSION || '';
+const KLI_CALLER_SESSION = process.env.KLI_CALLER_SESSION || process.env.KLI_SESSION_NAME || '';
 
 function buildAuthHeaders() {
   const headers = { 'Content-Type': 'application/json' };
@@ -96,7 +96,27 @@ const TOOLS = [
         effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'medium' },
         worktreeBranch: { type: 'string', description: 'Optional git worktree branch to create' },
         initialPrompt: { type: 'string', description: 'Optional initial prompt for agy' },
+        backend: { type: 'string', enum: ['tmux', 'rex'], default: 'tmux', description: 'Session backend (tmux or rex)' },
       },
+    },
+  },
+  {
+    name: 'kli_rename_worker',
+    description:
+      'Set a short, concise display label (3 words max, e.g. "fix auth redirect") for your own KLI worker session (or a specified tmuxName) so it is easy to see what you are working on in KLI and Rex.app.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        label: {
+          type: 'string',
+          description: 'Short, concise session title summarizing the current task (3 words max)',
+        },
+        tmuxName: {
+          type: 'string',
+          description: 'Optional KLI session name; omit to rename your own session',
+        },
+      },
+      required: ['label'],
     },
   },
   {
@@ -197,7 +217,8 @@ const TOOLS = [
         projectId: { type: 'string', description: 'KLI project ID (from kli_list_projects or kli_list_dev_servers)' },
         action: { type: 'string', enum: ['start', 'restart', 'stop', 'move'] },
         port: { type: 'number', description: 'Optional desired port (auto-allocated in 3100-3999 if omitted)' },
-        command: { type: 'string', description: 'Optional custom dev command (defaults to npm run dev)' },
+        command: { type: 'string', description: 'Optional custom dev command (overrides npm run dev)' },
+        extraArgs: { type: 'string', description: 'Optional extra CLI arguments passed to npm run dev (e.g. "--host --open") while keeping auto-port flags' },
         fromPid: { type: 'number', description: 'Optional PID to stop when moving a standalone/external server' },
         fromTmuxName: { type: 'string', description: 'Optional external tmux session name to adopt/move into KLI' },
       },
@@ -243,6 +264,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case 'kli_create_worker':
         result = await kliRequest('POST', '/api/sessions', args);
         break;
+      case 'kli_rename_worker': {
+        const targetName = args.tmuxName || KLI_CALLER_SESSION;
+        if (!targetName) {
+          throw new Error('tmuxName is required when KLI_CALLER_SESSION is not set');
+        }
+        result = await kliRequest(
+          'PATCH',
+          `/api/sessions/${encodeURIComponent(targetName)}`,
+          { label: args.label, concise: true }
+        );
+        break;
+      }
       case 'kli_read_worker_output': {
         const qs = new URLSearchParams();
         if (args.lines) qs.set('lines', String(args.lines));
@@ -306,11 +339,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           result = await kliRequest('POST', `/api/dev-servers/${pid}/start`, {
             port: args.port,
             command: args.command,
+            extraArgs: args.extraArgs,
           });
         } else if (args.action === 'restart') {
           result = await kliRequest('POST', `/api/dev-servers/${pid}/restart`, {
             port: args.port,
             command: args.command,
+            extraArgs: args.extraArgs,
           });
         } else if (args.action === 'stop') {
           result = await kliRequest('POST', `/api/dev-servers/${pid}/stop`, {});
@@ -320,6 +355,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             fromPid: args.fromPid,
             fromTmuxName: args.fromTmuxName,
             command: args.command,
+            extraArgs: args.extraArgs,
           });
         } else {
           throw new Error(`Unsupported dev server action: ${args.action}`);

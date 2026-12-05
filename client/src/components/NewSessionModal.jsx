@@ -17,10 +17,18 @@ function loadCustomPresets() {
   }
 }
 
-export default function NewSessionModal({ projects, defaultProjectId, onClose, onCreate }) {
+export default function NewSessionModal({
+  projects,
+  defaultProjectId,
+  envHealth,
+  preferredBackend = 'tmux',
+  onClose,
+  onCreate,
+}) {
   const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '__home__');
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState('agy');
+  const [backend, setBackend] = useState(envHealth?.rex ? preferredBackend : 'tmux');
   const [mode, setMode] = useState('auto');
   const [effort, setEffort] = useState('medium');
   const [model, setModel] = useState('');
@@ -65,6 +73,7 @@ export default function NewSessionModal({ projects, defaultProjectId, onClose, o
         useHomeDir: isHome,
         label: label.trim() || undefined,
         kind,
+        backend: envHealth?.rex ? backend : 'tmux',
         mode,
         effort,
         model: model.trim() || undefined,
@@ -85,7 +94,7 @@ export default function NewSessionModal({ projects, defaultProjectId, onClose, o
         <div className="modal-header">
           <span className="modal-title">
             <Terminal size={15} color="var(--accent-primary)" />
-            Launch tmux Session
+            Launch {backend === 'rex' ? 'Rex' : 'tmux'} Session
           </span>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={15} />
@@ -148,6 +157,16 @@ export default function NewSessionModal({ projects, defaultProjectId, onClose, o
               </select>
             </div>
           </div>
+
+          {envHealth?.rex && (
+            <div className="field">
+              <label>Session Backend</label>
+              <select value={backend} onChange={(e) => setBackend(e.target.value)}>
+                <option value="tmux">tmux (built-in PTY terminal)</option>
+                <option value="rex">rex ({envHealth.rex} — syncs to Rex.app & phone)</option>
+              </select>
+            </div>
+          )}
 
           {kind === 'agy' && (
             <>

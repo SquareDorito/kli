@@ -95,7 +95,9 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend })
         {ptyBackend && (
           <>
             <span className="csb-sep">│</span>
-            <span className="csb-hint">tmux · {ptyBackend}</span>
+            <span className="csb-hint">
+              {session?.backend || 'tmux'} · {ptyBackend}
+            </span>
           </>
         )}
       </div>

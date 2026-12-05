@@ -98,6 +98,23 @@ export default function App() {
   });
   const [compacting, setCompacting] = useState(false);
   const [toast, setToast] = useState(null);
+  const [preferredBackend, setPreferredBackend] = useState(() => {
+    try {
+      return localStorage.getItem('kli-preferred-backend') === 'rex' ? 'rex' : 'tmux';
+    } catch {
+      return 'tmux';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kli-preferred-backend', preferredBackend);
+    } catch {
+      // ignore
+    }
+  }, [preferredBackend]);
+
+  const effectiveBackend = envHealth?.rex ? preferredBackend : 'tmux';
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -378,6 +395,10 @@ export default function App() {
             showToast(`Message: ${msg.entry.fromLabel} → ${msg.entry.toLabel}`);
           } else if (msg.type === 'tasks-updated') {
             setTasksRefreshToken((n) => n + 1);
+          } else if (msg.type === 'session-renamed' && msg.tmuxName && msg.label) {
+            setSessions((prev) =>
+              prev.map((s) => (s.tmuxName === msg.tmuxName ? { ...s, label: msg.label } : s))
+            );
           } else if (msg.type === 'sessions-restored' && Array.isArray(msg.resumed) && msg.resumed.length > 0) {
             refreshAll();
             showToast(
@@ -445,16 +466,33 @@ export default function App() {
   }, [projects, selectedProjectId, activeSession]);
 
   const handleCreateSession = async (payload) => {
+    const reqPayload = {
+      ...payload,
+      backend: payload.backend || effectiveBackend,
+    };
     const res = await fetch('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(reqPayload),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to launch session');
     await refreshAll();
     setActiveSessionName(data.session.tmuxName);
-    showToast(`Launched tmux session ${data.session.label}`);
+    showToast(`Launched ${data.session.backend || 'tmux'} session ${data.session.label}`);
+  };
+
+  const handleOpenInRex = async (tmuxName) => {
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(tmuxName)}/open-in-rex`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to focus Rex session');
+      showToast('Focused session in Rex.app');
+    } catch (err) {
+      showToast(err.message);
+    }
   };
 
   const handleQuickLaunch = async (opts) => {
@@ -793,6 +831,8 @@ export default function App() {
           selectedProjectId={selectedProjectId}
           activeSessionName={activeSessionName}
           envHealth={envHealth}
+          preferredBackend={effectiveBackend}
+          onChangePreferredBackend={setPreferredBackend}
           attentionSessions={attentionSessions}
           portsBySession={portsBySession}
           onSelectProject={setSelectedProjectId}
@@ -837,6 +877,7 @@ export default function App() {
           onSelectSession={handleSelectSession}
           onKillSession={handleKillSession}
           onRestartSession={handleRestartSession}
+          onOpenInRex={handleOpenInRex}
           onRenameSession={handleRenameSession}
           onReorderTabs={handleReorderTabs}
           onQuickLaunch={handleQuickLaunch}
@@ -898,6 +939,8 @@ export default function App() {
         <NewSessionModal
           projects={projects}
           defaultProjectId={newSessionProjectId}
+          envHealth={envHealth}
+          preferredBackend={effectiveBackend}
           onClose={() => setShowNewSession(false)}
           onCreate={handleCreateSession}
         />

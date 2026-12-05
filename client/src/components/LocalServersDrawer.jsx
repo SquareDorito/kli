@@ -16,6 +16,7 @@ import {
   ArrowRightLeft,
   AlertTriangle,
   Send,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 function shortPath(p) {
@@ -40,6 +41,9 @@ export default function LocalServersDrawer({
   const [query, setQuery] = useState('');
   const [showSystem, setShowSystem] = useState(false);
   const [busyKey, setBusyKey] = useState(null);
+  const [editingDevProjId, setEditingDevProjId] = useState(null);
+  const [devExtraArgsDraft, setDevExtraArgsDraft] = useState('');
+  const [devCmdDraft, setDevCmdDraft] = useState('');
 
   const loadServers = useCallback(async () => {
     setLoading(true);
@@ -211,6 +215,49 @@ export default function LocalServersDrawer({
       return;
     }
     await handleProjectDevAction(proj, 'move', { newPort });
+  };
+
+  const openDevArgsEditor = (proj) => {
+    if (editingDevProjId === proj.projectId) {
+      setEditingDevProjId(null);
+      return;
+    }
+    setEditingDevProjId(proj.projectId);
+    setDevExtraArgsDraft(proj.savedExtraArgs || '');
+    setDevCmdDraft(proj.savedCommand || '');
+  };
+
+  const saveDevConfig = async (proj, { andAction = null } = {}) => {
+    setBusyKey(`dev-cfg-${proj.projectId}`);
+    try {
+      const res = await fetch(
+        `/api/dev-servers/${encodeURIComponent(proj.projectId)}/config`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            extraArgs: devExtraArgsDraft.trim(),
+            command: devCmdDraft.trim(),
+          }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save dev server args');
+      setEditingDevProjId(null);
+      if (andAction) {
+        await handleProjectDevAction(proj, andAction, {
+          extraArgs: devExtraArgsDraft.trim(),
+          command: devCmdDraft.trim(),
+        });
+      } else {
+        onToast?.(`Saved dev server config for ${proj.projectName}`);
+        await loadServers();
+      }
+    } catch (err) {
+      onToast?.(err.message);
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const copyAttachCmd = async (tmuxName) => {
@@ -485,18 +532,29 @@ export default function LocalServersDrawer({
                         <span className="server-pid">
                           {isRunning
                             ? `${firstSrv.sourceType}${firstSrv.tmuxLabel ? ` · ${firstSrv.tmuxLabel}` : ''}`
-                            : proj.hasDevScript
-                              ? 'npm run dev ready'
-                              : 'no dev script'}
+                            : proj.savedCommand
+                              ? `cmd: ${proj.savedCommand}${proj.savedExtraArgs ? ` ${proj.savedExtraArgs}` : ''}`
+                              : proj.hasDevScript
+                                ? `npm run dev${proj.savedExtraArgs ? ` -- ${proj.savedExtraArgs}` : ' ready'}`
+                                : 'no dev script'}
                         </span>
                         <div className="server-btn-group">
-                          {!isRunning && proj.hasDevScript && (
+                          <button
+                            type="button"
+                            className={`server-action-btn ${editingDevProjId === proj.projectId ? 'primary' : ''}`}
+                            onClick={() => openDevArgsEditor(proj)}
+                            title="Configure extra npm run dev args or custom command"
+                          >
+                            <SlidersHorizontal size={10} />
+                            <span>Args</span>
+                          </button>
+                          {!isRunning && (proj.hasDevScript || proj.savedCommand) && (
                             <button
                               type="button"
                               className="server-action-btn primary"
                               disabled={busyKey === `dev-start-${proj.projectId}`}
                               onClick={() => handleProjectDevAction(proj, 'start')}
-                              title="Start npm run dev on an auto-allocated free port in KLI"
+                              title="Start dev server on an auto-allocated free port in KLI"
                             >
                               <Play size={10} />
                               <span>Start</span>
@@ -547,6 +605,55 @@ export default function LocalServersDrawer({
                           )}
                         </div>
                       </div>
+                      {editingDevProjId === proj.projectId && (
+                        <div className="dev-args-editor">
+                          <label className="dev-args-field">
+                            <span>Extra args (appended to npm run dev --)</span>
+                            <input
+                              type="text"
+                              placeholder="e.g. --host --open or --turbo"
+                              value={devExtraArgsDraft}
+                              onChange={(e) => setDevExtraArgsDraft(e.target.value)}
+                            />
+                          </label>
+                          <label className="dev-args-field">
+                            <span>Custom command override (optional)</span>
+                            <input
+                              type="text"
+                              placeholder="Leave blank to use npm run dev + auto-port"
+                              value={devCmdDraft}
+                              onChange={(e) => setDevCmdDraft(e.target.value)}
+                            />
+                          </label>
+                          <div className="dev-args-actions">
+                            <button
+                              type="button"
+                              className="server-action-btn"
+                              onClick={() => setEditingDevProjId(null)}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="server-action-btn"
+                              disabled={busyKey === `dev-cfg-${proj.projectId}`}
+                              onClick={() => saveDevConfig(proj)}
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              className="server-action-btn primary"
+                              disabled={busyKey === `dev-cfg-${proj.projectId}`}
+                              onClick={() =>
+                                saveDevConfig(proj, { andAction: isRunning ? 'restart' : 'start' })
+                              }
+                            >
+                              {isRunning ? 'Save & Restart' : 'Save & Start'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

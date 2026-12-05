@@ -43,6 +43,8 @@ import {
   adoptExternalTmuxSession,
   killExternalTmuxSession,
   captureSessionPane,
+  attachSessionPty,
+  focusRexSession,
 } from './tmuxManager.js';
 import {
   listTasks,
@@ -56,6 +58,7 @@ import {
   stopProjectDevServer,
   restartProjectDevServer,
   moveProjectDevServer,
+  updateProjectDevConfig,
 } from './devServers.js';
 import {
   AUTH_COOKIE_NAME,
@@ -65,7 +68,6 @@ import {
   setAuthConfig,
   verifyToken,
 } from './auth.js';
-import { spawnPty } from './ptyBridge.js';
 import { usageTracker } from './usageTracker.js';
 import { devLogMonitor } from './devLogMonitor.js';
 
@@ -314,6 +316,7 @@ app.post('/api/sessions', async (req, res) => {
       sandbox: Boolean(body.sandbox),
       continueLast: Boolean(body.continueLast),
       initialPrompt: body.initialPrompt || '',
+      backend: body.backend === 'rex' ? 'rex' : 'tmux',
     });
     res.status(201).json({ session });
   } catch (err) {
@@ -336,8 +339,24 @@ app.post('/api/sessions/resume', async (req, res) => {
 
 app.patch('/api/sessions/:tmuxName', async (req, res) => {
   try {
-    const updated = await renameTmuxSession(req.params.tmuxName, req.body?.label);
+    const updated = await renameTmuxSession(req.params.tmuxName, req.body?.label, {
+      concise: Boolean(req.body?.concise),
+    });
+    broadcastEvent({
+      type: 'session-renamed',
+      tmuxName: req.params.tmuxName,
+      label: updated.label,
+    });
     res.json({ session: updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/sessions/:tmuxName/open-in-rex', async (req, res) => {
+  try {
+    const result = await focusRexSession(req.params.tmuxName);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -521,12 +540,24 @@ app.get('/api/dev-servers', async (_req, res) => {
   }
 });
 
+app.patch('/api/dev-servers/:projectId/config', (req, res) => {
+  try {
+    const proj = getProjectById(req.params.projectId);
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    const { command, extraArgs, preferredPort } = req.body || {};
+    const config = updateProjectDevConfig(proj.id, { command, extraArgs, preferredPort });
+    res.json({ ok: true, projectId: proj.id, config });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.post('/api/dev-servers/:projectId/start', async (req, res) => {
   try {
     const proj = getProjectById(req.params.projectId);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
-    const { port, command } = req.body || {};
-    const result = await startProjectDevServer(proj, { port, command });
+    const { port, command, extraArgs } = req.body || {};
+    const result = await startProjectDevServer(proj, { port, command, extraArgs });
     res.status(201).json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -537,8 +568,8 @@ app.post('/api/dev-servers/:projectId/restart', async (req, res) => {
   try {
     const proj = getProjectById(req.params.projectId);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
-    const { port, command } = req.body || {};
-    const result = await restartProjectDevServer(proj, { port, command });
+    const { port, command, extraArgs } = req.body || {};
+    const result = await restartProjectDevServer(proj, { port, command, extraArgs });
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -549,8 +580,14 @@ app.post('/api/dev-servers/:projectId/move', async (req, res) => {
   try {
     const proj = getProjectById(req.params.projectId);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
-    const { newPort, fromPid, fromTmuxName, command } = req.body || {};
-    const result = await moveProjectDevServer(proj, { newPort, fromPid, fromTmuxName, command });
+    const { newPort, fromPid, fromTmuxName, command, extraArgs } = req.body || {};
+    const result = await moveProjectDevServer(proj, {
+      newPort,
+      fromPid,
+      fromTmuxName,
+      command,
+      extraArgs,
+    });
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -801,13 +838,13 @@ wss.on('connection', async (ws, _request, url) => {
 
   let ptyProc = null;
   try {
-    ptyProc = await spawnPty('tmux', ['attach-session', '-t', tmuxName], {
+    ptyProc = await attachSessionPty(tmuxName, {
       cols,
       rows,
       cwd: process.cwd(),
     });
   } catch (err) {
-    ws.send(JSON.stringify({ type: 'error', message: `Failed to attach PTY: ${err.message}` }));
+    ws.send(JSON.stringify({ type: 'error', message: `Failed to attach session: ${err.message}` }));
     ws.close();
     return;
   }
@@ -832,10 +869,21 @@ wss.on('connection', async (ws, _request, url) => {
     }
   };
 
-  ptyProc.onData((data) => {
-    usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
-      ignoreAttachBurst: Date.now() - attachedAt < 800,
+  const hasSeparateUsageStream = typeof ptyProc.onUsageChunk === 'function';
+  if (hasSeparateUsageStream) {
+    ptyProc.onUsageChunk((deltaText) => {
+      usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
+        ignoreAttachBurst: Date.now() - attachedAt < 800,
+      });
     });
+  }
+
+  ptyProc.onData((data) => {
+    if (!hasSeparateUsageStream) {
+      usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
+        ignoreAttachBurst: Date.now() - attachedAt < 800,
+      });
+    }
     outBuf += data;
     if (outBuf.length >= 32768) {
       flushOutput();
