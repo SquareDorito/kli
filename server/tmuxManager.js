@@ -830,7 +830,9 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
           return;
         }
 
-        const isWorking = /(?:esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏])/i.test(bottom);
+        const isWorking = /(?:esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿])/i.test(
+          bottom
+        );
         if (isWorking) {
           if (curStatus !== 'green') {
             usageTracker.setSessionStatus(sess.tmuxName, 'green', { source: 'reconcile' });

@@ -578,6 +578,11 @@ class UsageTracker extends EventEmitter {
           this._scheduleSave();
           this.emit('update', this.getSnapshot(tmuxName));
         }
+      } else if (!isControlOrMouse && sess.status === 'blue') {
+        // Typing into a completed (blue) worker acknowledges it immediately
+        sess.status = sess.hasBg ? 'bg' : 'grey';
+        this._scheduleSave();
+        this.emit('update', this.getSnapshot(tmuxName));
       }
     } else if (direction === 'output' && !isAttachBurst) {
       const approvalMatch = clean.match(
@@ -611,12 +616,16 @@ class UsageTracker extends EventEmitter {
         }
       } else if (now - (sess.lastRedAt || 0) > 1500) {
         const compactLen = clean.replace(/\s+/g, '').length;
-        const hasWorkingHint = /(?:Thought\s+for|esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏])/i.test(
-          clean
-        );
-        // Ignore small tmux status-bar ticks / focus redraws when already idle (grey/blue)
+        const hasIdlePrompt = /\?\s+for\s+shortcuts/i.test(clean);
+        const hasLiveWorkingHint =
+          !hasIdlePrompt &&
+          /(?:esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿])/i.test(clean);
+
+        // When already green, keep the idle timer alive on output bursts;
+        // when idle (grey/blue/bg), ONLY transition to green on an explicit live working indicator
+        // (never on generic redraw/scroll bursts or static "Thought for" scrollback text).
         const shouldStartWork =
-          sess.status === 'green' ? compactLen >= 4 : hasWorkingHint || compactLen >= 120;
+          sess.status === 'green' ? compactLen >= 4 : hasLiveWorkingHint;
 
         if (shouldStartWork) {
           if (sess.status !== 'green') {

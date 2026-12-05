@@ -917,6 +917,11 @@ wss.on('connection', async (ws, _request, url) => {
   }
 
   const attachedAt = Date.now();
+  let lastResizeAt = 0;
+  const isRepaintBurst = () => {
+    const now = Date.now();
+    return now - attachedAt < 2000 || (lastResizeAt > 0 && now - lastResizeAt < 1200);
+  };
   ws.send(JSON.stringify({ type: 'ready', backend: ptyProc.backend, session: tmuxName }));
 
   // Coalesce bursty PTY redraw chunks (e.g. agy spinner + prompt repaints) so xterm.js
@@ -940,7 +945,7 @@ wss.on('connection', async (ws, _request, url) => {
   if (hasSeparateUsageStream) {
     ptyProc.onUsageChunk((deltaText) => {
       usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
-        ignoreAttachBurst: Date.now() - attachedAt < 800,
+        ignoreAttachBurst: isRepaintBurst(),
       });
     });
   }
@@ -948,7 +953,7 @@ wss.on('connection', async (ws, _request, url) => {
   ptyProc.onData((data) => {
     if (!hasSeparateUsageStream) {
       usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
-        ignoreAttachBurst: Date.now() - attachedAt < 800,
+        ignoreAttachBurst: isRepaintBurst(),
       });
     }
     outBuf += data;
@@ -974,6 +979,7 @@ wss.on('connection', async (ws, _request, url) => {
         usageTracker.ingestTerminalChunk(tmuxName, msg.data, 'input');
         ptyProc.write(msg.data);
       } else if (msg.type === 'resize') {
+        lastResizeAt = Date.now();
         ptyProc.resize(Number(msg.cols || 120), Number(msg.rows || 34));
       }
     } catch {
