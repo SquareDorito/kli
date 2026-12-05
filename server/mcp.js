@@ -9,6 +9,17 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import {
+  DEFAULT_VERIFY_MODEL,
+  listGcpProjects,
+  provisionFreeGeminiKey,
+} from './provisioning/gcp.js';
+import {
+  getVercelStatus,
+  provisionGeminiToVercel,
+  setVercelEnv,
+} from './provisioning/vercel.js';
+import { redactSecrets } from './provisioning/redact.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -75,6 +86,17 @@ async function kliRequest(method, apiPath, body = null) {
     throw new Error(json?.error || `KLI API ${method} ${apiPath} failed (${res.status})`);
   }
   return json;
+}
+
+async function resolveKliProjectPath(kliProjectId, explicitPath) {
+  if (explicitPath) return explicitPath;
+  if (!kliProjectId) return null;
+  const data = await kliRequest('GET', '/api/projects');
+  const match = (data.projects || []).find((p) => p.id === kliProjectId);
+  if (!match?.path) {
+    throw new Error(`KLI project "${kliProjectId}" not found via /api/projects`);
+  }
+  return match.path;
 }
 
 const TOOLS = [
@@ -244,6 +266,260 @@ const TOOLS = [
       required: ['projectId', 'action'],
     },
   },
+  {
+    name: 'kli_gcp_list_projects',
+    description:
+      'List GCP projects visible to the authenticated gcloud CLI along with each project\'s billingEnabled status and free-tier eligibility (billingEnabled === false). Pass projectId to inspect one project in detail (enabled Gemini/API-keys services and redacted API key metadata). Never returns raw key strings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Optional GCP project ID to inspect in detail (services + API key metadata)',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum projects to list when projectId is omitted (1-100, default 25)',
+        },
+        includeKeys: {
+          type: 'boolean',
+          description: 'Include API key metadata (never key strings) for each listed project (default false)',
+        },
+      },
+    },
+  },
+  {
+    name: 'kli_gcp_provision_gemini_free_key',
+    description:
+      'Provision or reuse a strictly UNBILLED GCP project (--no-billing guardrail: asserts billingEnabled === false, refusing billed projects), enable generativelanguage.googleapis.com and apikeys.googleapis.com, create/reuse an API key restricted strictly to generativelanguage.googleapis.com, and verify it live against a free-tier Gemini Flash model (default gemini-3.5-flash-lite). Never echoes the raw API key; optionally writes it to a gitignored local .env file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Target GCP project ID (6-30 lowercase letters/digits/hyphens)',
+        },
+        projectDisplayName: {
+          type: 'string',
+          description: 'Optional display name when creating a new unbilled project',
+        },
+        createIfMissing: {
+          type: 'boolean',
+          description: 'Create the GCP project without billing if it does not exist yet (default false)',
+        },
+        keyDisplayName: {
+          type: 'string',
+          description: 'Display name for the scoped API key (default "KLI Free Gemini Key")',
+        },
+        reuseExistingKey: {
+          type: 'boolean',
+          description: 'Reuse an existing key strictly restricted to generativelanguage.googleapis.com if found (default false)',
+        },
+        verify: {
+          type: 'boolean',
+          description: 'Verify the key live against the Gemini API before succeeding (default true)',
+        },
+        verifyModel: {
+          type: 'string',
+          description: `Free-tier Gemini model to verify against (default "${DEFAULT_VERIFY_MODEL}"; note gemini-2.5-flash is deprecated for new projects)`,
+        },
+        writeEnvFile: {
+          type: 'string',
+          description: 'Optional absolute path to a gitignored local env file (e.g. /path/to/repo/.env.local) to write the key into safely (refuses git-tracked files)',
+        },
+        envVarName: {
+          type: 'string',
+          description: 'Environment variable name when writeEnvFile is set (default "GEMINI_API_KEY")',
+        },
+      },
+      required: ['projectId'],
+    },
+  },
+  {
+    name: 'kli_vercel_status',
+    description:
+      'Inspect Vercel projects, environment variable names/metadata (NEVER secret values), and recent deployment status via the authenticated vercel CLI.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: 'Vercel project name or ID (optional if projectPath/kliProjectId is linked via .vercel/project.json)',
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Optional absolute path to a local Vercel-linked repository',
+        },
+        kliProjectId: {
+          type: 'string',
+          description: 'Optional KLI project ID (resolved to its local projectPath)',
+        },
+        environment: {
+          type: 'string',
+          enum: ['production', 'preview', 'development'],
+          description: 'Optional environment filter for env vars and deployments',
+        },
+        deploymentsLimit: {
+          type: 'number',
+          description: 'Number of recent deployments to return (1-20, default 5)',
+        },
+        listProjects: {
+          type: 'boolean',
+          description: 'List all Vercel projects in the active scope instead of inspecting a single project',
+        },
+      },
+    },
+  },
+  {
+    name: 'kli_vercel_set_env',
+    description:
+      'Set or rotate a Vercel environment variable across production/preview/development by piping the value over stdin (never argv or logs), with optional automatic redeploy. Never returns secret values.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Environment variable name (e.g. GEMINI_API_KEY)',
+        },
+        value: {
+          type: 'string',
+          description: 'Value to set (omit when using valueFromEnvFile so secrets stay out of LLM context)',
+        },
+        valueFromEnvFile: {
+          type: 'string',
+          description: 'Optional local .env file path to read the value from directly without passing the secret in LLM context',
+        },
+        valueFromEnvKey: {
+          type: 'string',
+          description: 'Optional key name inside valueFromEnvFile (defaults to name)',
+        },
+        environments: {
+          type: 'array',
+          items: { type: 'string', enum: ['production', 'preview', 'development'] },
+          description: 'Target Vercel environments (default ["production", "preview"])',
+        },
+        project: {
+          type: 'string',
+          description: 'Vercel project name or ID (optional if linked via projectPath/kliProjectId)',
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Optional absolute path to a local Vercel-linked repository',
+        },
+        kliProjectId: {
+          type: 'string',
+          description: 'Optional KLI project ID (resolved to its local projectPath)',
+        },
+        sensitive: {
+          type: 'boolean',
+          description: 'Store as a Vercel Secret on production/preview (default true)',
+        },
+        gitBranch: {
+          type: 'string',
+          description: 'Optional Git branch when targeting preview environment',
+        },
+        redeploy: {
+          type: 'boolean',
+          description: 'Trigger a redeploy of the latest deployment after updating the env var (default false)',
+        },
+        redeployEnvironment: {
+          type: 'string',
+          enum: ['production', 'preview'],
+          description: 'Environment to redeploy when redeploy=true (default "production")',
+        },
+        waitForRedeploy: {
+          type: 'boolean',
+          description: 'Wait for redeploy to finish instead of returning immediately with --no-wait (default false)',
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'kli_provision_gemini_to_vercel',
+    description:
+      'Atomic zero-leak flow: provision/reuse a strictly UNBILLED GCP project (billingEnabled === false), enable Gemini + API Keys APIs, mint/reuse a key restricted strictly to generativelanguage.googleapis.com, verify it live against a free-tier Gemini Flash model (default gemini-3.5-flash-lite), pipe it directly into Vercel env var (default GEMINI_API_KEY on production & preview) via stdin, and optionally redeploy. The raw API key never enters LLM context.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'Target GCP project ID (must be unbilled: billingEnabled === false)',
+        },
+        projectDisplayName: {
+          type: 'string',
+          description: 'Optional display name if creating a new unbilled GCP project',
+        },
+        createIfMissing: {
+          type: 'boolean',
+          description: 'Create the unbilled GCP project if it does not exist yet (default false)',
+        },
+        keyDisplayName: {
+          type: 'string',
+          description: 'Display name for the scoped API key (default "KLI Free Gemini Key")',
+        },
+        reuseExistingKey: {
+          type: 'boolean',
+          description: 'Reuse an existing Gemini-restricted key in the unbilled project if found (default false)',
+        },
+        verify: {
+          type: 'boolean',
+          description: 'Verify the key live against the Gemini API before pushing to Vercel (default true)',
+        },
+        verifyModel: {
+          type: 'string',
+          description: `Free-tier Gemini model to verify against (default "${DEFAULT_VERIFY_MODEL}")`,
+        },
+        writeEnvFile: {
+          type: 'string',
+          description: 'Optional gitignored local .env file path to also update safely',
+        },
+        envVarName: {
+          type: 'string',
+          description: 'Vercel environment variable name (default "GEMINI_API_KEY")',
+        },
+        vercelProject: {
+          type: 'string',
+          description: 'Vercel project name or ID (optional if linked via projectPath/kliProjectId)',
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Optional absolute path to a local Vercel-linked repository',
+        },
+        kliProjectId: {
+          type: 'string',
+          description: 'Optional KLI project ID (resolved to its local projectPath)',
+        },
+        environments: {
+          type: 'array',
+          items: { type: 'string', enum: ['production', 'preview', 'development'] },
+          description: 'Target Vercel environments (default ["production", "preview"])',
+        },
+        sensitive: {
+          type: 'boolean',
+          description: 'Store as a Vercel Secret on production/preview (default true)',
+        },
+        gitBranch: {
+          type: 'string',
+          description: 'Optional Git branch for preview env vars',
+        },
+        redeploy: {
+          type: 'boolean',
+          description: 'Trigger a Vercel redeploy after setting the env var (default false)',
+        },
+        redeployEnvironment: {
+          type: 'string',
+          enum: ['production', 'preview'],
+          description: 'Environment to redeploy when redeploy=true (default "production")',
+        },
+        waitForRedeploy: {
+          type: 'boolean',
+          description: 'Wait for redeploy completion (default false)',
+        },
+      },
+      required: ['projectId'],
+    },
+  },
 ];
 
 const server = new Server(
@@ -381,6 +657,78 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         break;
       }
+      case 'kli_gcp_list_projects':
+        result = await listGcpProjects({
+          projectId: args.projectId,
+          limit: args.limit,
+          includeKeys: Boolean(args.includeKeys),
+        });
+        break;
+      case 'kli_gcp_provision_gemini_free_key':
+        result = await provisionFreeGeminiKey({
+          projectId: args.projectId,
+          projectDisplayName: args.projectDisplayName,
+          createIfMissing: Boolean(args.createIfMissing),
+          keyDisplayName: args.keyDisplayName,
+          reuseExistingKey: Boolean(args.reuseExistingKey),
+          verify: args.verify !== false,
+          verifyModel: args.verifyModel,
+          writeEnvFile: args.writeEnvFile,
+          envVarName: args.envVarName,
+        });
+        break;
+      case 'kli_vercel_status': {
+        const resolvedPath = await resolveKliProjectPath(args.kliProjectId, args.projectPath);
+        result = await getVercelStatus({
+          project: args.project,
+          projectPath: resolvedPath,
+          environment: args.environment,
+          deploymentsLimit: args.deploymentsLimit,
+          listProjects: Boolean(args.listProjects),
+        });
+        break;
+      }
+      case 'kli_vercel_set_env': {
+        const resolvedPath = await resolveKliProjectPath(args.kliProjectId, args.projectPath);
+        result = await setVercelEnv({
+          name: args.name,
+          value: args.value,
+          valueFromEnvFile: args.valueFromEnvFile,
+          valueFromEnvKey: args.valueFromEnvKey,
+          environments: args.environments,
+          project: args.project,
+          projectPath: resolvedPath,
+          sensitive: args.sensitive !== false,
+          gitBranch: args.gitBranch,
+          redeploy: Boolean(args.redeploy),
+          redeployEnvironment: args.redeployEnvironment,
+          waitForRedeploy: Boolean(args.waitForRedeploy),
+        });
+        break;
+      }
+      case 'kli_provision_gemini_to_vercel': {
+        const resolvedPath = await resolveKliProjectPath(args.kliProjectId, args.projectPath);
+        result = await provisionGeminiToVercel({
+          projectId: args.projectId,
+          projectDisplayName: args.projectDisplayName,
+          createIfMissing: Boolean(args.createIfMissing),
+          keyDisplayName: args.keyDisplayName,
+          reuseExistingKey: Boolean(args.reuseExistingKey),
+          verify: args.verify !== false,
+          verifyModel: args.verifyModel,
+          writeEnvFile: args.writeEnvFile,
+          envVarName: args.envVarName || 'GEMINI_API_KEY',
+          vercelProject: args.vercelProject,
+          projectPath: resolvedPath,
+          environments: args.environments,
+          sensitive: args.sensitive !== false,
+          gitBranch: args.gitBranch,
+          redeploy: Boolean(args.redeploy),
+          redeployEnvironment: args.redeployEnvironment,
+          waitForRedeploy: Boolean(args.waitForRedeploy),
+        });
+        break;
+      }
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
@@ -391,7 +739,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   } catch (err) {
     return {
       isError: true,
-      content: [{ type: 'text', text: `Error: ${err.message}` }],
+      content: [{ type: 'text', text: `Error: ${redactSecrets(err.message)}` }],
     };
   }
 });
