@@ -10,7 +10,8 @@
     "client": "vite",
     "build": "vite build",
     "start": "NODE_ENV=production node server/index.js",
-    "mcp": "node server/mcp.js"
+    "mcp": "node server/mcp.js",
+    "tui": "node bin/kli-tui.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
