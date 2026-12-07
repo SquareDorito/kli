@@ -20,6 +20,7 @@ import {
   setVercelEnv,
 } from './provisioning/vercel.js';
 import { redactSecrets } from './provisioning/redact.js';
+import { applyToneDesign, getToneStatus } from './tone.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -520,6 +521,63 @@ const TOOLS = [
       required: ['projectId'],
     },
   },
+  {
+    name: 'kli_tone_status',
+    description:
+      'Inspect a KLI project’s Tone design system status (DESIGN.md, design/tokens.css, design/tone.json), list available built-in and AI-generated Tone archetypes, and return a deep-link URL to Tone’s interactive picker (optionally starting the Tone dev server).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'KLI project ID or name (from kli_list_projects)',
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Optional absolute path to the project directory',
+        },
+        ensureServer: {
+          type: 'boolean',
+          description: 'If true and Tone is not running, start the Tone dev server via KLI (default false)',
+        },
+      },
+    },
+  },
+  {
+    name: 'kli_tone_apply',
+    description:
+      'Install a Tone design system (DESIGN.md, paired Light+Dark design/tokens.css, and design/tone.json) into a KLI project using your global ~/.tone default, a named archetype, or explicit token overrides.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          description: 'KLI project ID or name (from kli_list_projects)',
+        },
+        projectPath: {
+          type: 'string',
+          description: 'Optional absolute path to the project directory',
+        },
+        archetype: {
+          type: 'string',
+          description: 'Tone archetype ID (e.g. editorial, wabi-kanso, instrument, studio, nordic, nocturne, or a custom AI archetype)',
+        },
+        colorMode: {
+          type: 'string',
+          enum: ['light', 'dark'],
+          description: 'Optional default color mode (both Light and Dark CSS variables are always exported)',
+        },
+        useGlobalDefault: {
+          type: 'boolean',
+          description: 'Apply your saved ~/.tone global default (default true when archetype/config are omitted)',
+        },
+        config: {
+          type: 'object',
+          description: 'Optional fine-grained Tone config overrides (surface, typography, palette, geometry, elevation, density, chartStyle, colorMode)',
+        },
+      },
+    },
+  },
 ];
 
 const server = new Server(
@@ -729,6 +787,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         break;
       }
+      case 'kli_tone_status':
+        result = await getToneStatus({
+          projectId: args.projectId,
+          projectPath: args.projectPath,
+          ensureServer: Boolean(args.ensureServer),
+          kliRequest,
+        });
+        break;
+      case 'kli_tone_apply':
+        result = await applyToneDesign({
+          projectId: args.projectId,
+          projectPath: args.projectPath,
+          archetype: args.archetype,
+          colorMode: args.colorMode,
+          config: args.config,
+          useGlobalDefault: Boolean(args.useGlobalDefault),
+          kliRequest,
+        });
+        break;
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
