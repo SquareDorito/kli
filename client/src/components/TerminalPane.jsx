@@ -169,17 +169,7 @@ export default function TerminalPane({
       const curName = activeTmuxRef.current;
       const entry = curName ? poolRef.current.get(curName) : null;
       if (!entry) return;
-      try {
-        entry.fitAddon.fit();
-        const sock = entry.getWs();
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(
-            JSON.stringify({ type: 'resize', cols: entry.term.cols, rows: entry.term.rows })
-          );
-        }
-      } catch {
-        // ignore resize race
-      }
+      entry.syncSize?.(false);
     });
     resizeObserver.observe(hostEl);
     return () => resizeObserver.disconnect();
@@ -299,14 +289,74 @@ export default function TerminalPane({
         },
       });
 
-      term.open(slotEl);
-      fitAddon.fit();
+      let webglAddon = null;
+      let webglFailed = false;
+      const attachWebgl = () => {
+        if (disposed || webglAddon || webglFailed) return;
+        try {
+          const addon = new WebglAddon();
+          addon.onContextLoss(() => {
+            try {
+              addon.dispose();
+            } catch {
+              // ignore
+            }
+            if (webglAddon === addon) webglAddon = null;
+          });
+          term.loadAddon(addon);
+          webglAddon = addon;
+        } catch {
+          webglFailed = true;
+        }
+      };
+      const detachWebgl = () => {
+        if (!webglAddon) return;
+        const addon = webglAddon;
+        webglAddon = null;
+        try {
+          addon.dispose();
+        } catch {
+          // ignore
+        }
+      };
 
       let disposed = false;
       let reconnectTimer = null;
+      let settleTimer = null;
       let currentWs = null;
+      let lastSentCols = 0;
+      let lastSentRows = 0;
       let writeQueue = '';
       let writeRaf = null;
+
+      term.open(slotEl);
+      // Attach WebGL BEFORE the first fitAddon.fit() + connectWs() so initial cols/rows
+      // use the real WebGL cell metrics instead of DOM fallback metrics.
+      attachWebgl();
+      fitAddon.fit();
+
+      const syncSize = (forceSend = false) => {
+        if (disposed) return;
+        if (slotEl.offsetWidth === 0 || slotEl.offsetHeight === 0) return;
+        try {
+          fitAddon.fit();
+          const cols = term.cols;
+          const rows = term.rows;
+          if (cols < 2 || rows < 2) return;
+          const sock = currentWs;
+          if (
+            sock &&
+            sock.readyState === WebSocket.OPEN &&
+            (forceSend || cols !== lastSentCols || rows !== lastSentRows)
+          ) {
+            lastSentCols = cols;
+            lastSentRows = rows;
+            sock.send(JSON.stringify({ type: 'resize', cols, rows }));
+          }
+        } catch {
+          // ignore fit race
+        }
+      };
 
       const flushWriteQueue = () => {
         writeRaf = null;
@@ -354,10 +404,21 @@ export default function TerminalPane({
 
       const connectWs = () => {
         if (disposed) return;
+        try {
+          if (slotEl.offsetWidth > 0 && slotEl.offsetHeight > 0) {
+            fitAddon.fit();
+          }
+        } catch {
+          // ignore
+        }
+        const initCols = term.cols;
+        const initRows = term.rows;
+        lastSentCols = initCols;
+        lastSentRows = initRows;
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${proto}//${window.location.host}/ws/terminal?session=${encodeURIComponent(
           tmuxName
-        )}&cols=${term.cols}&rows=${term.rows}`;
+        )}&cols=${initCols}&rows=${initRows}`;
 
         const ws = new WebSocket(wsUrl);
         currentWs = ws;
@@ -372,6 +433,12 @@ export default function TerminalPane({
               enqueueWrite(msg.data);
             } else if (msg.type === 'ready') {
               onPtyBackendChangeRef.current?.(msg.backend || 'pty');
+              // Re-fit & sync once the backend PTY is ready (catches layout/WebGL/font settle on first load)
+              syncSize(true);
+              requestAnimationFrame(() => syncSize(false));
+              clearTimeout(settleTimer);
+              settleTimer = setTimeout(() => syncSize(false), 180);
+              document.fonts?.ready?.then(() => syncSize(false)).catch(() => {});
             } else if (msg.type === 'error') {
               term.writeln(`\r\n\x1b[31m[KLI Error] ${msg.message}\x1b[0m`);
             } else if (msg.type === 'exit') {
@@ -431,37 +498,6 @@ export default function TerminalPane({
       };
       slotEl.addEventListener('mouseup', handleMouseUpCopy);
 
-      let webglAddon = null;
-      let webglFailed = false;
-      const attachWebgl = () => {
-        if (disposed || webglAddon || webglFailed) return;
-        try {
-          const addon = new WebglAddon();
-          addon.onContextLoss(() => {
-            try {
-              addon.dispose();
-            } catch {
-              // ignore
-            }
-            if (webglAddon === addon) webglAddon = null;
-          });
-          term.loadAddon(addon);
-          webglAddon = addon;
-        } catch {
-          webglFailed = true;
-        }
-      };
-      const detachWebgl = () => {
-        if (!webglAddon) return;
-        const addon = webglAddon;
-        webglAddon = null;
-        try {
-          addon.dispose();
-        } catch {
-          // ignore
-        }
-      };
-
       entry = {
         el: slotEl,
         term,
@@ -469,11 +505,13 @@ export default function TerminalPane({
         searchAddon,
         attachWebgl,
         detachWebgl,
+        syncSize,
         getWs: () => currentWs,
         lastUsedAt: Date.now(),
         dispose: () => {
           disposed = true;
           clearTimeout(reconnectTimer);
+          clearTimeout(settleTimer);
           if (writeRaf !== null) {
             cancelAnimationFrame(writeRaf);
             writeRaf = null;
@@ -506,21 +544,8 @@ export default function TerminalPane({
     fitRef.current = entry.fitAddon;
     searchRef.current = entry.searchAddon;
 
-    const prevCols = entry.term.cols;
-    const prevRows = entry.term.rows;
-    try {
-      entry.fitAddon.fit();
-      if (entry.term.cols !== prevCols || entry.term.rows !== prevRows) {
-        const sock = entry.getWs();
-        if (sock && sock.readyState === WebSocket.OPEN) {
-          sock.send(
-            JSON.stringify({ type: 'resize', cols: entry.term.cols, rows: entry.term.rows })
-          );
-        }
-      }
-    } catch {
-      // ignore fit race
-    }
+    entry.syncSize?.(false);
+    requestAnimationFrame(() => entry.syncSize?.(false));
     entry.term.focus();
   }, [activeSession?.tmuxName]);
 
