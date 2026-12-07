@@ -22,12 +22,17 @@ These instructions apply whenever you are running as a KLI worker session (`KLI_
   - `kli_provision_gemini_to_vercel` — **Preferred atomic zero-leak flow**: mints/verifies a free-tier Gemini key on an unbilled GCP project and pipes it directly into Vercel `GEMINI_API_KEY` (`production`, `preview`) + optional redeploy so the raw secret never enters LLM context.
 - Load the `kli-cloud-provisioning` skill for detailed recipes, guardrails, and troubleshooting.
 
-## 4. Multi-Worker Git Safety
+## 4. Design Systems via Tone
+- Before building new UI, dashboards, or frontend pages in a project, check `DESIGN.md` / `design/tokens.css` (or call `kli_tone_status`).
+- If `DESIGN.md` exists, strictly follow its rules and import `design/tokens.css` (which provides paired Light + Dark tokens).
+- If missing, offer to apply a Tone preset via `kli_tone_apply` (using the user's `~/.tone` default or a chosen archetype) or give the user the `pickerUrl` from `kli_tone_status({ projectId, ensureServer: true })` so they can configure it visually.
+
+## 5. Multi-Worker Git Safety
 - Multiple KLI workers may operate in the same repository. Always inspect `git status` before staging or committing.
 - **Stage only the files you modified**—never run `git add -A` blindly when unrelated uncommitted edits exist.
 - Never stage secrets, `.env` files, credentials, or temporary scratch files.
 
-## 5. Commit and Push After Completing a Feature or Fix
+## 6. Commit and Push After Completing a Feature or Fix
 - Once a feature, bug fix, or refactor is complete **and verified** (syntax checks, relevant tests, and build pass):
   1. Review `git status` and `git diff --stat`.
   2. Stage your modified files and commit with a clear, concise message matching the repository's commit style.
@@ -39,5 +44,5 @@ These instructions apply whenever you are running as a KLI worker session (`KLI_
   - The directory is not a git repo or has no configured remote.
   - Never force-push (`git push --force`) unless explicitly instructed.
 
-## 6. Keep Final Summaries Compact (Mobile-Friendly)
+## 7. Keep Final Summaries Compact (Mobile-Friendly)
 - End completed tasks with a short, scannable summary: what changed, what was verified, the commit hash, and any manual action needed (e.g., restarting a server).
