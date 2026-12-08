@@ -688,11 +688,17 @@ export async function restartTmuxSession(tmuxName) {
     targetPaneId: meta.agyPaneId || null,
     env: sessionEnv,
   });
+  await tmuxBackend.sourceThemeConf();
   updateSessionMeta(tmuxName, { restartedAt: new Date().toISOString() });
   return { ...res, resumedConversationId: resumeConversationId || null };
 }
 
+export async function reloadTmuxConfig() {
+  await tmuxBackend.sourceThemeConf();
+}
+
 export async function restartAllAgyWorkers({ skipBusy = false, usageTracker = null } = {}) {
+  await tmuxBackend.sourceThemeConf();
   const sessions = await listTmuxSessions();
   const agySessions = sessions.filter((s) => (s.kind || 'agy') === 'agy');
   const snap = usageTracker ? usageTracker.getSnapshot() : null;

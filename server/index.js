@@ -51,6 +51,7 @@ import {
   focusRexSession,
   recordSessionAgyMapping,
   syncLiveAgySessionMappings,
+  reloadTmuxConfig,
 } from './tmuxManager.js';
 import {
   listTasks,
@@ -354,16 +355,35 @@ app.post('/api/sessions/restart-all', async (req, res) => {
   }
 });
 
+const PENDING_WORKER_RESTART_FILE = path.join(
+  process.cwd(),
+  'data',
+  '.pending-worker-restart.json'
+);
+
 app.post('/api/system/restart', async (req, res) => {
   try {
     const restartWorkers = req.body?.restartWorkers !== false;
     const skipBusy = Boolean(req.body?.skipBusy);
-    let workers = { restarted: [], skipped: [], failed: [], totalAgy: 0 };
+
+    // Snapshot latest tmux <-> agy conversation mappings before exiting
+    await syncLiveAgySessionMappings().catch(() => {});
+
     if (restartWorkers) {
-      workers = await restartAllAgyWorkers({ skipBusy, usageTracker });
-      broadcastEvent({ type: 'sessions-restarted', ...workers });
+      // Schedule worker restarts to run immediately AFTER the new KLI server boots
+      // so workers are restarted using the freshly loaded server code + tmux config.
+      fs.mkdirSync(path.dirname(PENDING_WORKER_RESTART_FILE), { recursive: true });
+      fs.writeFileSync(
+        PENDING_WORKER_RESTART_FILE,
+        JSON.stringify({ requestedAt: Date.now(), skipBusy })
+      );
     }
-    res.json({ ok: true, serverRestarting: true, workers });
+
+    res.json({
+      ok: true,
+      serverRestarting: true,
+      workersScheduledAfterBoot: restartWorkers,
+    });
     setTimeout(() => {
       try {
         devLogMonitor.stop();
@@ -1027,27 +1047,63 @@ wss.on('connection', async (ws, _request, url) => {
 
 server.listen(PORT, () => {
   console.log(`[KLI] Server listening on http://localhost:${PORT}`);
+  // Always reload tmux config on server boot so kli-tmux.conf updates take effect immediately
+  reloadTmuxConfig().catch(() => {});
+
+  // If /api/system/restart scheduled a post-boot worker restart, run it now under the new code
+  let pendingRestart = null;
+  try {
+    if (fs.existsSync(PENDING_WORKER_RESTART_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PENDING_WORKER_RESTART_FILE, 'utf-8'));
+      fs.unlinkSync(PENDING_WORKER_RESTART_FILE);
+      if (parsed?.requestedAt && Date.now() - Number(parsed.requestedAt) < 60_000) {
+        pendingRestart = parsed;
+      }
+    }
+  } catch {
+    // ignore corrupt/missing marker
+  }
+
   const autoResumeEnv = String(process.env.KLI_AUTO_RESUME ?? '1').toLowerCase();
-  if (autoResumeEnv !== '0' && autoResumeEnv !== 'false') {
-    restoreSavedSessions({ continueLast: true })
-      .then((result) => {
-        if (result.resumed.length > 0) {
-          console.log(
-            `[KLI] Auto-resumed ${result.resumed.length} worker(s): ${result.resumed
-              .map((r) => r.label)
-              .join(', ')}`
-          );
-          broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
-        }
-        if (result.failed.length > 0) {
-          console.warn(
-            `[KLI] Failed to auto-resume ${result.failed.length} worker(s):`,
-            result.failed
-          );
-        }
+  const bootPromise =
+    autoResumeEnv !== '0' && autoResumeEnv !== 'false'
+      ? restoreSavedSessions({ continueLast: true })
+          .then((result) => {
+            if (result.resumed.length > 0) {
+              console.log(
+                `[KLI] Auto-resumed ${result.resumed.length} worker(s): ${result.resumed
+                  .map((r) => r.label)
+                  .join(', ')}`
+              );
+              broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
+            }
+            if (result.failed.length > 0) {
+              console.warn(
+                `[KLI] Failed to auto-resume ${result.failed.length} worker(s):`,
+                result.failed
+              );
+            }
+          })
+          .catch((err) => {
+            console.warn('[KLI] Auto-resume failed:', err.message);
+          })
+      : Promise.resolve();
+
+  if (pendingRestart) {
+    bootPromise
+      .then(async () => {
+        await syncLiveAgySessionMappings().catch(() => {});
+        const result = await restartAllAgyWorkers({
+          skipBusy: Boolean(pendingRestart.skipBusy),
+          usageTracker,
+        });
+        console.log(
+          `[KLI] Post-boot restarted ${result.restarted.length} worker(s) with updated config & --resume`
+        );
+        broadcastEvent({ type: 'sessions-restarted', ...result });
       })
       .catch((err) => {
-        console.warn('[KLI] Auto-resume failed:', err.message);
+        console.warn('[KLI] Post-boot worker restart failed:', err.message);
       });
   }
 

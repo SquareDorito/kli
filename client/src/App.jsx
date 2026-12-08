@@ -627,7 +627,7 @@ export default function App() {
         : '';
     if (
       !window.confirm(
-        `Restart KLI server and all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} (--continue) to pick up all code, rule & MCP changes?${busyNote}`
+        `Restart KLI server, reload tmux config, and restart all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} (--resume) to pick up all code, rule & MCP changes?${busyNote}`
       )
     ) {
       return;
@@ -641,8 +641,12 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to restart KLI');
-      const n = data.workers?.restarted?.length || 0;
-      showToast(`Restarted ${n} worker${n === 1 ? '' : 's'} · Rebooting KLI server…`);
+      if (data.workersScheduledAfterBoot) {
+        showToast('Rebooting KLI server · Reloading tmux config & restarting workers…');
+      } else {
+        const n = data.workers?.restarted?.length || 0;
+        showToast(`Restarted ${n} worker${n === 1 ? '' : 's'} · Rebooting KLI server…`);
+      }
 
       // Wait briefly for old server to exit, then poll /api/health until launchd brings it back
       await new Promise((r) => setTimeout(r, 1200));
