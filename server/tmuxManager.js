@@ -6,6 +6,12 @@ import crypto from 'node:crypto';
 import { slugify } from './projects.js';
 import { tmuxBackend } from './backends/tmuxBackend.js';
 import { rexBackend } from './backends/rexBackend.js';
+import {
+  conversationExistsOnDisk,
+  discoverLiveAgyMappings,
+  isValidConversationId,
+  mergeAgyMappingIntoMeta,
+} from './agySessionTracker.js';
 
 const execFileAsync = promisify(execFile);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -84,6 +90,82 @@ export function updateSessionMeta(tmuxName, patch) {
   return all[tmuxName];
 }
 
+/**
+ * Dynamically records an agy conversation <-> tmux window/pane mapping (e.g. from hooks).
+ */
+export function recordSessionAgyMapping(
+  tmuxName,
+  { conversationId, windowId = null, windowIndex = null, paneId = null, agyPid = null, source = 'hook' } = {}
+) {
+  if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) return null;
+  if (!isValidConversationId(conversationId)) return null;
+
+  const all = loadSessionMeta();
+  const existing = all[tmuxName] || { tmuxName };
+  const { changed, nextMeta } = mergeAgyMappingIntoMeta(existing, {
+    conversationId,
+    windowId,
+    windowIndex,
+    paneId,
+    agyPid,
+    source,
+  });
+  if (changed) {
+    all[tmuxName] = nextMeta;
+    saveSessionMeta(all);
+  }
+  return nextMeta;
+}
+
+/**
+ * Dynamically discovers live agy processes via OS presence locks + process tree + tmux panes
+ * and updates data/sessions.json for any KLI worker whose active conversation or pane changed.
+ */
+export async function syncLiveAgySessionMappings({ targetTmuxName = null } = {}) {
+  const { bySession, entries } = await discoverLiveAgyMappings();
+  if (bySession.size === 0) {
+    return { updated: [], bySession, entries };
+  }
+
+  const all = loadSessionMeta();
+  let dirty = false;
+  const updated = [];
+
+  for (const [tmuxName, bucket] of bySession.entries()) {
+    if (!tmuxName.startsWith(SESSION_PREFIX)) continue;
+    if (targetTmuxName && tmuxName !== targetTmuxName) continue;
+    const primary = bucket.primary;
+    if (!primary || !isValidConversationId(primary.conversationId)) continue;
+
+    const existing = all[tmuxName] || { tmuxName };
+    const { changed, nextMeta } = mergeAgyMappingIntoMeta(existing, {
+      conversationId: primary.conversationId,
+      windowId: primary.windowId,
+      windowIndex: primary.windowIndex,
+      paneId: primary.paneId,
+      agyPid: primary.agyPid,
+      source: 'lsof',
+      windowsMap: bucket.windows,
+    });
+    if (changed) {
+      all[tmuxName] = nextMeta;
+      dirty = true;
+      updated.push({
+        tmuxName,
+        conversationId: nextMeta.agyConversationId,
+        windowId: nextMeta.agyWindowId,
+        paneId: nextMeta.agyPaneId,
+      });
+    }
+  }
+
+  if (dirty) {
+    saveSessionMeta(all);
+  }
+
+  return { updated, bySession, entries };
+}
+
 function shellQuote(arg) {
   return `'${String(arg).replace(/'/g, `'\\''`)}'`;
 }
@@ -153,6 +235,10 @@ export async function listTmuxSessions() {
       suspended: true,
       suspendedAt: meta.suspendedAt || null,
       createdAt: meta.createdAt || null,
+      agyConversationId: meta.agyConversationId || null,
+      agyWindowId: meta.agyWindowId || null,
+      agyWindowIndex: meta.agyWindowIndex ?? null,
+      agyPaneId: meta.agyPaneId || null,
       currentPath: meta.projectPath || null,
       currentCommand: 'sleeping',
     });
@@ -169,6 +255,7 @@ async function buildLaunchSpec({
   effort = 'medium',
   sandbox = false,
   continueLast = false,
+  resumeConversationId = '',
   initialPrompt = '',
   customCommand = '',
 } = {}) {
@@ -208,7 +295,11 @@ async function buildLaunchSpec({
   if (sandbox) {
     args.push('--sandbox');
   }
-  if (continueLast) {
+  const canResumeExact =
+    resumeConversationId && conversationExistsOnDisk(resumeConversationId);
+  if (canResumeExact) {
+    args.push('--resume', resumeConversationId.trim());
+  } else if (continueLast) {
     args.push('--continue');
   }
   if (initialPrompt && initialPrompt.trim()) {
@@ -378,6 +469,8 @@ export async function suspendTmuxSession(tmuxName) {
   if (!meta) {
     throw new Error('Worker metadata not found');
   }
+  // Snapshot the live agy conversation ID before killing the session so wake resumes it accurately
+  await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
   const { driver, id } = await resolveSessionTarget(tmuxName);
   await driver.killSession(id);
   updateSessionMeta(tmuxName, {
@@ -418,6 +511,7 @@ export async function wakeTmuxSession(tmuxName) {
     effort: meta.effort || 'medium',
     sandbox: Boolean(meta.sandbox),
     continueLast: kind === 'agy',
+    resumeConversationId: kind === 'agy' ? meta.agyConversationId || '' : '',
     customCommand: meta.customCommand || '',
   });
 
@@ -536,6 +630,10 @@ export async function restartTmuxSession(tmuxName) {
     throw new Error('Worker session is not running');
   }
 
+  // Dynamically refresh the live tmux-window <-> agy-conversation mapping right before restarting
+  // so any interactive /resume or /new switches are preserved accurately.
+  await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
+
   const meta = loadSessionMeta()[tmuxName] || {};
   const backend = getBackendForMeta(meta);
   const cwd =
@@ -543,14 +641,18 @@ export async function restartTmuxSession(tmuxName) {
     (sess.currentPath && fs.existsSync(sess.currentPath) && sess.currentPath) ||
     process.cwd();
 
+  const kind = meta.kind || 'agy';
+  const resumeConversationId = kind === 'agy' ? meta.agyConversationId || '' : '';
+
   const { launchScript, tmuxCommand } = await buildLaunchSpec({
     sessionName: tmuxName,
-    kind: meta.kind || 'agy',
+    kind,
     model: meta.model || '',
     mode: meta.mode || 'auto',
     effort: meta.effort || 'medium',
     sandbox: Boolean(meta.sandbox),
-    continueLast: (meta.kind || 'agy') === 'agy',
+    continueLast: kind === 'agy',
+    resumeConversationId,
     customCommand: meta.customCommand || '',
   });
 
@@ -571,17 +673,23 @@ export async function restartTmuxSession(tmuxName) {
       rexSessionId: res.rexSessionId,
       restartedAt: new Date().toISOString(),
     });
-    return { restarted: tmuxName, target: res.target, rexSessionId: res.rexSessionId };
+    return {
+      restarted: tmuxName,
+      target: res.target,
+      rexSessionId: res.rexSessionId,
+      resumedConversationId: resumeConversationId || null,
+    };
   }
 
   const res = await tmuxBackend.restartSession(tmuxName, {
     cwd,
     launchCmd: tmuxCommand,
     preferAgy: true,
+    targetPaneId: meta.agyPaneId || null,
     env: sessionEnv,
   });
   updateSessionMeta(tmuxName, { restartedAt: new Date().toISOString() });
-  return res;
+  return { ...res, resumedConversationId: resumeConversationId || null };
 }
 
 export async function restartAllAgyWorkers({ skipBusy = false, usageTracker = null } = {}) {
@@ -671,6 +779,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           effort: meta.effort || 'medium',
           sandbox: Boolean(meta.sandbox),
           continueLast: kind === 'agy' ? Boolean(continueLast) : false,
+          resumeConversationId: kind === 'agy' && continueLast ? meta.agyConversationId || '' : '',
           customCommand: meta.customCommand || '',
         });
 

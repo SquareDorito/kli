@@ -103,6 +103,11 @@ export async function listSessions(metaAll = {}) {
           panes,
           paneCount: panes.length || 1,
           agyPaneCount: agyPanes.length,
+          agyConversationId: meta.agyConversationId || null,
+          agyWindowId: meta.agyWindowId || null,
+          agyWindowIndex: meta.agyWindowIndex ?? null,
+          agyPaneId: meta.agyPaneId || null,
+          agyWindows: meta.agyWindows || null,
           createdAt: created
             ? new Date(Number(created) * 1000).toISOString()
             : meta.createdAt || new Date().toISOString(),
@@ -186,8 +191,25 @@ export async function resolveTargetPane(tmuxName, preferAgy = false) {
   return tmuxName;
 }
 
-export async function restartSession(name, { cwd, launchCmd, preferAgy = true, env = {} }) {
-  const target = await resolveTargetPane(name, preferAgy);
+export async function restartSession(
+  name,
+  { cwd, launchCmd, preferAgy = true, targetPaneId = null, env = {} }
+) {
+  let target = null;
+  if (targetPaneId) {
+    try {
+      const panesMap = await listPanesBySession();
+      const panes = panesMap.get(name) || [];
+      if (panes.some((p) => p.paneId === targetPaneId)) {
+        target = targetPaneId;
+      }
+    } catch {
+      // fall back to resolveTargetPane
+    }
+  }
+  if (!target) {
+    target = await resolveTargetPane(name, preferAgy);
+  }
   await execFileAsync(
     'tmux',
     ['respawn-pane', '-k', '-t', target, '-c', cwd, launchCmd],

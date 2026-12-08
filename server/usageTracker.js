@@ -898,12 +898,12 @@ class UsageTracker extends EventEmitter {
     }
 
     for (const [projPath, group] of sessionsByPath.entries()) {
-      const convIds = convsByPath.get(projPath);
-      if (!convIds || convIds.length === 0) continue;
+      const convIds = convsByPath.get(projPath) || [];
 
       for (let idx = 0; idx < group.length; idx += 1) {
         const s = group[idx];
-        const convId = convIds[idx] || convIds[0];
+        const convId = s.agyConversationId || convIds[idx] || convIds[0];
+        if (!convId) continue;
         const info = await readLatestTranscriptContext(convId);
         if (!info) continue;
 

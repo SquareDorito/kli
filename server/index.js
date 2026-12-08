@@ -49,6 +49,8 @@ import {
   captureSessionPane,
   attachSessionPty,
   focusRexSession,
+  recordSessionAgyMapping,
+  syncLiveAgySessionMappings,
 } from './tmuxManager.js';
 import {
   listTasks,
@@ -515,7 +517,31 @@ app.post('/api/sessions/:tmuxName/ack', (req, res) => {
 
 app.post('/api/sessions/:tmuxName/status', (req, res) => {
   try {
-    const { status, source } = req.body || {};
+    const {
+      status,
+      source,
+      conversationId,
+      windowId,
+      windowIndex,
+      paneId,
+      agyPid,
+    } = req.body || {};
+
+    if (conversationId) {
+      recordSessionAgyMapping(req.params.tmuxName, {
+        conversationId,
+        windowId: windowId || null,
+        windowIndex: windowIndex ?? null,
+        paneId: paneId || null,
+        agyPid: agyPid || null,
+        source: source || 'hook',
+      });
+    }
+
+    if (status === 'sync') {
+      return res.json({ ok: true, mapped: Boolean(conversationId) });
+    }
+
     const usage = usageTracker.setSessionStatus(req.params.tmuxName, status, { source });
     res.json({ ok: true, usage });
   } catch (err) {
@@ -1039,6 +1065,7 @@ server.listen(PORT, () => {
   if (Number.isFinite(contextPollMs) && contextPollMs > 0) {
     const pollContexts = async () => {
       try {
+        await syncLiveAgySessionMappings();
         const live = await listTmuxSessions();
         await usageTracker.syncAgyContexts(live);
       } catch {
