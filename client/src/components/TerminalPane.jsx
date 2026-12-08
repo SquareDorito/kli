@@ -399,6 +399,14 @@ export default function TerminalPane({
           }
           return false;
         }
+        // Explicitly pipe bare Escape to tmux/agy and prevent browser from stealing/blurring focus
+        if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          if (currentWs && currentWs.readyState === WebSocket.OPEN) {
+            currentWs.send(JSON.stringify({ type: 'input', data: '\x1b' }));
+          }
+          return false;
+        }
         return true;
       });
 
@@ -545,7 +553,10 @@ export default function TerminalPane({
     searchRef.current = entry.searchAddon;
 
     entry.syncSize?.(false);
-    requestAnimationFrame(() => entry.syncSize?.(false));
+    requestAnimationFrame(() => {
+      entry.syncSize?.(false);
+      entry.term.focus();
+    });
     entry.term.focus();
   }, [activeSession?.tmuxName]);
 
@@ -585,7 +596,7 @@ export default function TerminalPane({
     setFontSize((prev) => Math.min(24, Math.max(9, prev + delta)));
   };
 
-  // Cmd+F / Ctrl+F in-terminal search shortcut
+  // Cmd+F / Ctrl+F in-terminal search shortcut + reliable Escape passthrough when no modal/input is active
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
@@ -594,13 +605,41 @@ export default function TerminalPane({
         setShowSearch(true);
         setTimeout(() => searchInputRef.current?.focus(), 10);
       } else if (e.key === 'Escape' && showSearch) {
+        e.preventDefault();
         setShowSearch(false);
         xtermRef.current?.focus();
+      } else if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        activeSession &&
+        !editingTab
+      ) {
+        const ae = document.activeElement;
+        const isXtermHelper = ae?.classList?.contains('xterm-helper-textarea');
+        const isFormInput =
+          !isXtermHelper &&
+          (ae?.tagName === 'INPUT' ||
+            ae?.tagName === 'TEXTAREA' ||
+            ae?.tagName === 'SELECT' ||
+            ae?.isContentEditable);
+        // If focus drifted onto a sidebar/toolbar button or body, still pipe Escape to the active tmux session
+        if (!isFormInput && !isXtermHelper) {
+          const sock = wsRef.current;
+          if (sock && sock.readyState === WebSocket.OPEN) {
+            e.preventDefault();
+            sock.send(JSON.stringify({ type: 'input', data: '\x1b' }));
+            xtermRef.current?.focus();
+          }
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSession, showSearch]);
+  }, [activeSession, showSearch, editingTab]);
 
   const getScrollbackText = () => {
     const term = xtermRef.current;

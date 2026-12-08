@@ -365,6 +365,8 @@ export default function App() {
     showMessaging,
     showGitDiff,
     showUsageHistory,
+    showLocalServers,
+    showTasks,
   ]);
 
   useEffect(() => {
