@@ -738,6 +738,16 @@ app.post('/api/dev-monitor/errors/:id/forward', async (req, res) => {
   }
 });
 
+app.post('/api/dev-monitor/errors/:id/triage', async (req, res) => {
+  try {
+    const model = req.body?.model ? String(req.body.model) : undefined;
+    const result = await devLogMonitor.triageError(req.params.id, model ? { model } : {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.delete('/api/dev-monitor/errors', (_req, res) => {
   res.json({ ok: true, state: devLogMonitor.clearErrors() });
 });

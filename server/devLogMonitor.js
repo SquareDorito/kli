@@ -8,6 +8,7 @@ import {
   sendKeysToSession,
 } from './tmuxManager.js';
 import { usageTracker } from './usageTracker.js';
+import { isGeminiTriageConfigured, triageDevError } from './geminiTriage.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const MONITOR_CONFIG_FILE = path.join(DATA_DIR, 'dev-monitor.json');
@@ -15,6 +16,7 @@ const MONITOR_CONFIG_FILE = path.join(DATA_DIR, 'dev-monitor.json');
 const DEFAULT_CONFIG = {
   enabled: true,
   autoForward: true,
+  autoTriage: true,
   onlyWhenIdle: true,
   pollIntervalMs: 3000,
   dedupeWindowMs: 30000,
@@ -183,7 +185,7 @@ function buildErrorSignature(headline, snippet) {
   return crypto.createHash('sha1').update(normalized).digest('hex').slice(0, 12);
 }
 
-function formatForwardPrompt(errEntry) {
+export function formatForwardPrompt(errEntry) {
   const compactLines = errEntry.snippet
     .split('\n')
     .map((l) => l.trim())
@@ -192,7 +194,13 @@ function formatForwardPrompt(errEntry) {
     .join(' | ')
     .slice(0, 1200);
   const src = errEntry.serverLabel || errEntry.serverTmuxName || 'dev server';
-  return `[Dev Server Error (${src})]: ${compactLines} — Please diagnose and fix this error.`;
+  const triage = errEntry.triage;
+  const triageHint = triage?.summary
+    ? ` [Gemini Triage (${triage.severity || 'medium'}): ${triage.summary}${
+        triage.likelyFile ? ` | File: ${triage.likelyFile}` : ''
+      }${triage.suggestedFix ? ` | Hint: ${triage.suggestedFix}` : ''}]`
+    : '';
+  return `[Dev Server Error (${src})]: ${compactLines}${triageHint} — Please diagnose and fix this error.`;
 }
 
 function loadConfig() {
@@ -227,6 +235,7 @@ class DevLogMonitor extends EventEmitter {
   getState() {
     return {
       config: { ...this.config },
+      triageAvailable: isGeminiTriageConfigured(),
       errors: this.errors.slice(0, 50),
       unreadCount: this.errors.filter((e) => !e.forwarded && !e.dismissed).length,
       monitoredServers: this._monitoredServers,
@@ -236,6 +245,7 @@ class DevLogMonitor extends EventEmitter {
   updateConfig(patch = {}) {
     if (typeof patch.enabled === 'boolean') this.config.enabled = patch.enabled;
     if (typeof patch.autoForward === 'boolean') this.config.autoForward = patch.autoForward;
+    if (typeof patch.autoTriage === 'boolean') this.config.autoTriage = patch.autoTriage;
     if (typeof patch.onlyWhenIdle === 'boolean') this.config.onlyWhenIdle = patch.onlyWhenIdle;
     saveConfig(this.config);
     this.emit('updated', this.getState());
@@ -300,6 +310,28 @@ class DevLogMonitor extends EventEmitter {
     const idleWorker = agyWorkers.find((w) => !isBusy(w));
     if (idleWorker) return { worker: idleWorker, busy: false };
     return { worker: agyWorkers[0], busy: true };
+  }
+
+  async triageError(errorId, options = {}) {
+    const entry = this.errors.find((e) => e.id === errorId);
+    if (!entry) throw new Error('Error entry not found');
+
+    entry.triageStatus = 'pending';
+    entry.triageError = null;
+    this.emit('updated', this.getState());
+
+    try {
+      const triage = await triageDevError(entry, options);
+      entry.triage = triage;
+      entry.triageStatus = 'done';
+      this.emit('updated', this.getState());
+      return { ok: true, error: entry, triage, state: this.getState() };
+    } catch (err) {
+      entry.triageStatus = 'failed';
+      entry.triageError = err instanceof Error ? err.message : String(err);
+      this.emit('updated', this.getState());
+      throw err;
+    }
   }
 
   async forwardError(errorId, targetTmuxName = null) {
@@ -449,6 +481,10 @@ class DevLogMonitor extends EventEmitter {
           this.errors.unshift(entry);
           if (this.errors.length > 50) {
             this.errors.length = 50;
+          }
+
+          if (this.config.autoTriage && isGeminiTriageConfigured()) {
+            void this.triageError(entry.id).catch(() => {});
           }
 
           this.emit('error-detected', {
