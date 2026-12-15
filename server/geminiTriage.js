@@ -1,10 +1,46 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 const INTERACTIONS_BASE_URL =
   process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
 
-export const DEFAULT_TRIAGE_MODEL = process.env.KLI_TRIAGE_MODEL || 'gemini-2.5-flash';
+export const DEFAULT_TRIAGE_MODEL = process.env.KLI_TRIAGE_MODEL || 'gemini-3.5-flash-lite';
+
+function readEnvFileKey(filePath, keyName) {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      const k = line.slice(0, eq).trim();
+      if (k !== keyName) continue;
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (val) return val;
+    }
+  } catch {
+    // ignore unreadable env file
+  }
+  return '';
+}
 
 export function getGeminiApiKey() {
-  return String(process.env.GEMINI_API_KEY || '').trim();
+  const fromEnv = String(process.env.GEMINI_API_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+  const cwd = process.cwd();
+  return (
+    readEnvFileKey(path.join(cwd, '.env.local'), 'GEMINI_API_KEY') ||
+    readEnvFileKey(path.join(cwd, '.env'), 'GEMINI_API_KEY') ||
+    ''
+  );
 }
 
 export function isGeminiTriageConfigured() {
