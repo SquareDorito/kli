@@ -697,17 +697,31 @@ export async function reloadTmuxConfig() {
   await tmuxBackend.sourceThemeConf();
 }
 
-export async function restartAllAgyWorkers({ skipBusy = false, usageTracker = null } = {}) {
+export async function recycleAllKliTmuxSessions() {
+  await syncLiveAgySessionMappings().catch(() => {});
+  return tmuxBackend.recycleAllKliSessions();
+}
+
+export async function restartAllAgyWorkers({
+  skipBusy = false,
+  usageTracker = null,
+  excludeTmuxNames = null,
+} = {}) {
   await tmuxBackend.sourceThemeConf();
   const sessions = await listTmuxSessions();
   const agySessions = sessions.filter((s) => (s.kind || 'agy') === 'agy');
   const snap = usageTracker ? usageTracker.getSnapshot() : null;
+  const excludeSet = excludeTmuxNames ? new Set(excludeTmuxNames) : null;
 
   const restarted = [];
   const skipped = [];
   const failed = [];
 
   for (const sess of agySessions) {
+    if (excludeSet?.has(sess.tmuxName)) {
+      skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'just_recreated' });
+      continue;
+    }
     const isBusy = snap?.sessions?.[sess.tmuxName]?.status === 'green';
     if (skipBusy && isBusy) {
       skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'busy' });

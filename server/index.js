@@ -52,6 +52,7 @@ import {
   recordSessionAgyMapping,
   syncLiveAgySessionMappings,
   reloadTmuxConfig,
+  recycleAllKliTmuxSessions,
 } from './tmuxManager.js';
 import {
   listTasks,
@@ -77,6 +78,7 @@ import {
 } from './auth.js';
 import { usageTracker } from './usageTracker.js';
 import { devLogMonitor } from './devLogMonitor.js';
+import { agyUpdater } from './agyUpdater.js';
 
 const PORT = Number(process.env.PORT || 3001);
 if (!process.env.LANG) process.env.LANG = 'en_US.UTF-8';
@@ -361,38 +363,132 @@ const PENDING_WORKER_RESTART_FILE = path.join(
   '.pending-worker-restart.json'
 );
 
+async function scheduleSystemRestart({
+  restartWorkers = true,
+  restartAllTmux = false,
+  skipBusy = false,
+  reason = 'manual-restart',
+  versionBefore = null,
+  versionAfter = null,
+} = {}) {
+  // Snapshot latest tmux <-> agy conversation mappings before exiting
+  await syncLiveAgySessionMappings().catch(() => {});
+
+  if (restartWorkers || restartAllTmux) {
+    // Schedule tmux recycle & worker restarts to run immediately AFTER the new KLI server boots
+    // so workers are restarted using the freshly loaded server code, tmux config & upgraded agy.
+    fs.mkdirSync(path.dirname(PENDING_WORKER_RESTART_FILE), { recursive: true });
+    fs.writeFileSync(
+      PENDING_WORKER_RESTART_FILE,
+      JSON.stringify({
+        requestedAt: Date.now(),
+        skipBusy: Boolean(skipBusy),
+        restartWorkers: Boolean(restartWorkers),
+        restartAllTmux: Boolean(restartAllTmux),
+        reason,
+        versionBefore,
+        versionAfter,
+      })
+    );
+  }
+
+  setTimeout(() => {
+    try {
+      agyUpdater.stop();
+      devLogMonitor.stop();
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 1000).unref();
+  }, 300);
+
+  return {
+    ok: true,
+    serverRestarting: true,
+    workersScheduledAfterBoot: Boolean(restartWorkers),
+    tmuxRecycleScheduledAfterBoot: Boolean(restartAllTmux),
+  };
+}
+
+agyUpdater.setRestartHandler(async (opts) => {
+  if (opts.restartKli) {
+    await scheduleSystemRestart({
+      restartWorkers: opts.restartWorkers,
+      restartAllTmux: opts.restartAllTmux,
+      skipBusy: opts.skipBusy,
+      reason: opts.reason,
+      versionBefore: opts.versionBefore,
+      versionAfter: opts.versionAfter,
+    });
+    return;
+  }
+
+  // Fallback when restartKli=false: recycle tmux + restore/restart workers in-place
+  let recycled = null;
+  let resumed = [];
+  if (opts.restartAllTmux) {
+    recycled = await recycleAllKliTmuxSessions();
+    const restored = await restoreSavedSessions({ continueLast: true });
+    resumed = restored.resumed || [];
+  }
+  let restarted = [];
+  if (opts.restartWorkers) {
+    const exclude = resumed.map((r) => r.tmuxName);
+    const workerRes = await restartAllAgyWorkers({
+      skipBusy: Boolean(opts.skipBusy),
+      usageTracker,
+      excludeTmuxNames: exclude,
+    });
+    restarted = workerRes.restarted || [];
+    broadcastEvent({ type: 'sessions-restarted', ...workerRes });
+  }
+  agyUpdater.recordPostBootResult({
+    inPlace: true,
+    killedServer: Boolean(recycled?.killedServer),
+    recycledTmuxCount: recycled?.killedSessions?.length || 0,
+    resumedCount: resumed.length,
+    restartedCount: restarted.length,
+  });
+});
+
+app.get('/api/system/agy-updater', (_req, res) => {
+  res.json(agyUpdater.getState());
+});
+
+app.patch('/api/system/agy-updater/config', (req, res) => {
+  const state = agyUpdater.updateConfig(req.body || {});
+  res.json({ ok: true, state });
+});
+
+app.post('/api/system/agy-updater/run', async (req, res) => {
+  try {
+    const skipRestart = Boolean(req.body?.skipRestart);
+    const dryRun = Boolean(req.body?.dryRun);
+    const result = await agyUpdater.runNow({
+      trigger: 'manual',
+      skipRestart,
+      dryRun,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.post('/api/system/restart', async (req, res) => {
   try {
     const restartWorkers = req.body?.restartWorkers !== false;
+    const restartAllTmux = Boolean(req.body?.restartAllTmux);
     const skipBusy = Boolean(req.body?.skipBusy);
 
-    // Snapshot latest tmux <-> agy conversation mappings before exiting
-    await syncLiveAgySessionMappings().catch(() => {});
-
-    if (restartWorkers) {
-      // Schedule worker restarts to run immediately AFTER the new KLI server boots
-      // so workers are restarted using the freshly loaded server code + tmux config.
-      fs.mkdirSync(path.dirname(PENDING_WORKER_RESTART_FILE), { recursive: true });
-      fs.writeFileSync(
-        PENDING_WORKER_RESTART_FILE,
-        JSON.stringify({ requestedAt: Date.now(), skipBusy })
-      );
-    }
-
-    res.json({
-      ok: true,
-      serverRestarting: true,
-      workersScheduledAfterBoot: restartWorkers,
+    const result = await scheduleSystemRestart({
+      restartWorkers,
+      restartAllTmux,
+      skipBusy,
+      reason: 'manual-restart',
     });
-    setTimeout(() => {
-      try {
-        devLogMonitor.stop();
-        server.close(() => process.exit(0));
-      } catch {
-        process.exit(0);
-      }
-      setTimeout(() => process.exit(0), 1000).unref();
-    }, 300);
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -903,6 +999,10 @@ devLogMonitor.on('updated', (state) => {
   broadcastEvent({ type: 'dev-monitor-updated', state });
 });
 
+agyUpdater.on('updated', (state) => {
+  broadcastEvent({ type: 'agy-updater-updated', state });
+});
+
 usageTracker.on('autocompact-trigger', async ({ tmuxName, contextPct, thresholdPct }) => {
   try {
     await sendCompactCommand(tmuxName);
@@ -1060,13 +1160,13 @@ server.listen(PORT, () => {
   // Always reload tmux config on server boot so kli-tmux.conf updates take effect immediately
   reloadTmuxConfig().catch(() => {});
 
-  // If /api/system/restart scheduled a post-boot worker restart, run it now under the new code
+  // If /api/system/restart or nightly agy updater scheduled a post-boot recycle/restart, run it now under the new code
   let pendingRestart = null;
   try {
     if (fs.existsSync(PENDING_WORKER_RESTART_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PENDING_WORKER_RESTART_FILE, 'utf-8'));
       fs.unlinkSync(PENDING_WORKER_RESTART_FILE);
-      if (parsed?.requestedAt && Date.now() - Number(parsed.requestedAt) < 60_000) {
+      if (parsed?.requestedAt && Date.now() - Number(parsed.requestedAt) < 120_000) {
         pendingRestart = parsed;
       }
     }
@@ -1075,47 +1175,79 @@ server.listen(PORT, () => {
   }
 
   const autoResumeEnv = String(process.env.KLI_AUTO_RESUME ?? '1').toLowerCase();
-  const bootPromise =
-    autoResumeEnv !== '0' && autoResumeEnv !== 'false'
-      ? restoreSavedSessions({ continueLast: true })
-          .then((result) => {
-            if (result.resumed.length > 0) {
-              console.log(
-                `[KLI] Auto-resumed ${result.resumed.length} worker(s): ${result.resumed
-                  .map((r) => r.label)
-                  .join(', ')}`
-              );
-              broadcastEvent({ type: 'sessions-restored', resumed: result.resumed });
-            }
-            if (result.failed.length > 0) {
-              console.warn(
-                `[KLI] Failed to auto-resume ${result.failed.length} worker(s):`,
-                result.failed
-              );
-            }
-          })
-          .catch((err) => {
-            console.warn('[KLI] Auto-resume failed:', err.message);
-          })
-      : Promise.resolve();
-
-  if (pendingRestart) {
-    bootPromise
-      .then(async () => {
-        await syncLiveAgySessionMappings().catch(() => {});
-        const result = await restartAllAgyWorkers({
-          skipBusy: Boolean(pendingRestart.skipBusy),
-          usageTracker,
-        });
+  const bootPromise = (async () => {
+    let recycled = null;
+    if (pendingRestart?.restartAllTmux) {
+      try {
+        recycled = await recycleAllKliTmuxSessions();
         console.log(
-          `[KLI] Post-boot restarted ${result.restarted.length} worker(s) with updated config & --resume`
+          `[KLI] Post-boot recycled ${recycled.killedSessions.length} KLI tmux session(s) (killedServer=${recycled.killedServer})`
         );
-        broadcastEvent({ type: 'sessions-restarted', ...result });
-      })
-      .catch((err) => {
+      } catch (err) {
+        console.warn('[KLI] Post-boot tmux recycle failed:', err.message);
+      }
+    }
+
+    let resumedList = [];
+    if (
+      (autoResumeEnv !== '0' && autoResumeEnv !== 'false') ||
+      pendingRestart?.restartAllTmux
+    ) {
+      try {
+        const result = await restoreSavedSessions({ continueLast: true });
+        resumedList = result.resumed || [];
+        if (resumedList.length > 0) {
+          console.log(
+            `[KLI] Auto-resumed ${resumedList.length} worker(s): ${resumedList
+              .map((r) => r.label)
+              .join(', ')}`
+          );
+          broadcastEvent({ type: 'sessions-restored', resumed: resumedList });
+        }
+        if (result.failed.length > 0) {
+          console.warn(
+            `[KLI] Failed to auto-resume ${result.failed.length} worker(s):`,
+            result.failed
+          );
+        }
+      } catch (err) {
+        console.warn('[KLI] Auto-resume failed:', err.message);
+      }
+    }
+
+    if (pendingRestart) {
+      try {
+        await reloadTmuxConfig().catch(() => {});
+        await syncLiveAgySessionMappings().catch(() => {});
+        const shouldRestartWorkers = pendingRestart.restartWorkers !== false;
+        let workerRes = { restarted: [], skipped: [], failed: [] };
+        if (shouldRestartWorkers) {
+          const freshlyCreated = resumedList.map((r) => r.tmuxName);
+          workerRes = await restartAllAgyWorkers({
+            skipBusy: Boolean(pendingRestart.skipBusy),
+            usageTracker,
+            excludeTmuxNames: freshlyCreated,
+          });
+          console.log(
+            `[KLI] Post-boot restarted ${workerRes.restarted.length} remaining worker(s) with updated config & --resume`
+          );
+          broadcastEvent({ type: 'sessions-restarted', ...workerRes });
+        }
+        if (String(pendingRestart.reason || '').includes('agy-update')) {
+          agyUpdater.recordPostBootResult({
+            killedServer: Boolean(recycled?.killedServer),
+            recycledTmuxCount: recycled?.killedSessions?.length || 0,
+            resumedCount: resumedList.length,
+            restartedCount: workerRes.restarted.length,
+            failedCount: workerRes.failed.length,
+          });
+        }
+      } catch (err) {
         console.warn('[KLI] Post-boot worker restart failed:', err.message);
-      });
-  }
+      }
+    }
+  })();
+  void bootPromise;
 
   const quotaPollMs = Number(process.env.KLI_QUOTA_POLL_MS ?? 60_000);
   if (Number.isFinite(quotaPollMs) && quotaPollMs > 0) {
@@ -1147,4 +1279,5 @@ server.listen(PORT, () => {
   }
 
   devLogMonitor.start();
+  agyUpdater.start();
 });

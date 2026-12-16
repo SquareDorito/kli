@@ -176,6 +176,49 @@ export async function killSession(name) {
   return { killed: name };
 }
 
+/**
+ * Recycles all KLI-managed tmux sessions without deleting KLI session metadata.
+ * If no unrelated (non-KLI) tmux sessions exist, executes `tmux kill-server` so
+ * the tmux daemon itself restarts completely fresh on the next session creation.
+ */
+export async function recycleAllKliSessions() {
+  let allNames = [];
+  try {
+    const { stdout } = await execFileAsync('tmux', ['list-sessions', '-F', '#{session_name}'], {
+      timeout: 3000,
+    });
+    allNames = stdout
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch {
+    return { killedServer: false, killedSessions: [], preservedSessions: [] };
+  }
+
+  const kliSessions = allNames.filter((n) => n.startsWith(SESSION_PREFIX));
+  const otherSessions = allNames.filter((n) => !n.startsWith(SESSION_PREFIX));
+
+  if (kliSessions.length === 0) {
+    return { killedServer: false, killedSessions: [], preservedSessions: otherSessions };
+  }
+
+  if (otherSessions.length === 0) {
+    try {
+      await execFileAsync('tmux', ['kill-server'], { timeout: 4000 });
+      return { killedServer: true, killedSessions: kliSessions, preservedSessions: [] };
+    } catch {
+      // fall back to killing individual sessions
+    }
+  }
+
+  const killedSessions = [];
+  for (const name of kliSessions) {
+    await killSession(name);
+    killedSessions.push(name);
+  }
+  return { killedServer: false, killedSessions, preservedSessions: otherSessions };
+}
+
 export async function resolveTargetPane(tmuxName, preferAgy = false) {
   if (!preferAgy) return tmuxName;
   try {

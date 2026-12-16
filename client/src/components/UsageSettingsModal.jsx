@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Sliders, X, Lock, Bell } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Sliders, X, Lock, Bell, RefreshCw } from 'lucide-react';
 
 export default function UsageSettingsModal({
   config,
@@ -21,6 +21,69 @@ export default function UsageSettingsModal({
   const [authError, setAuthError] = useState(null);
   const [saving, setSaving] = useState(false);
 
+  const [updaterState, setUpdaterState] = useState(null);
+  const [updaterEnabled, setUpdaterEnabled] = useState(true);
+  const [updaterTime, setUpdaterTime] = useState('05:00');
+  const [updaterOnlyOnUpgrade, setUpdaterOnlyOnUpgrade] = useState(false);
+  const [updaterRunning, setUpdaterRunning] = useState(false);
+  const [updaterNotice, setUpdaterNotice] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/system/agy-updater')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setUpdaterState(data);
+        setUpdaterEnabled(data.config?.enabled ?? true);
+        const hh = String(data.config?.hour ?? 5).padStart(2, '0');
+        const mm = String(data.config?.minute ?? 0).padStart(2, '0');
+        setUpdaterTime(`${hh}:${mm}`);
+        setUpdaterOnlyOnUpgrade(Boolean(data.config?.restartOnlyOnUpgrade));
+        setUpdaterRunning(Boolean(data.running));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleRunUpdateNow = async () => {
+    if (
+      !window.confirm(
+        'Run `agy update` now and restart KLI, all KLI tmux sessions, and all workers (--resume)?'
+      )
+    ) {
+      return;
+    }
+    setUpdaterRunning(true);
+    setUpdaterNotice('Running `agy update`…');
+    try {
+      const res = await fetch('/api/system/agy-updater/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Update failed');
+      setUpdaterState(data.state || updaterState);
+      if (data.lastRun?.restartTriggered) {
+        setUpdaterNotice('Updated! Restarting KLI, tmux & workers…');
+        setTimeout(() => window.location.reload(), 4500);
+      } else {
+        setUpdaterNotice(
+          `agy ${data.lastRun?.versionAfter || ''} checked (${
+            data.lastRun?.upgraded ? 'upgraded' : 'already up to date'
+          }).`
+        );
+      }
+    } catch (err) {
+      setUpdaterNotice(`Error: ${err.message}`);
+    } finally {
+      setUpdaterRunning(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -30,6 +93,19 @@ export default function UsageSettingsModal({
         autocompactEnabled,
         autocompactThresholdPct: Number(autocompactThresholdPct),
       });
+      if (updaterState) {
+        const [hStr, mStr] = String(updaterTime || '05:00').split(':');
+        await fetch('/api/system/agy-updater/config', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: updaterEnabled,
+            hour: Number(hStr),
+            minute: Number(mStr),
+            restartOnlyOnUpgrade: updaterOnlyOnUpgrade,
+          }),
+        });
+      }
       if (!authStatus?.fromEnv && (authEnabled !== Boolean(authStatus?.enabled) || authToken.trim())) {
         const res = await fetch('/api/auth/config', {
           method: 'POST',
@@ -129,6 +205,70 @@ export default function UsageSettingsModal({
             )}
           </div>
           {authError && <div className="drawer-error">{authError}</div>}
+
+          <hr style={{ border: 'none', borderTop: '1px solid var(--border-subtle)', margin: '6px 0' }} />
+
+          <div className="field">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={updaterEnabled}
+                onChange={(e) => setUpdaterEnabled(e.target.checked)}
+              />
+              <RefreshCw size={13} color="var(--accent-primary)" />
+              <span>Nightly agy auto-update + restart KLI, tmux & workers</span>
+            </label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
+              <input
+                type="time"
+                value={updaterTime}
+                disabled={!updaterEnabled}
+                onChange={(e) => setUpdaterTime(e.target.value)}
+                style={{ width: 115, fontFamily: 'var(--font-mono)', fontSize: 12 }}
+              />
+              <label className="checkbox-row" style={{ fontSize: 11.5, margin: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={updaterOnlyOnUpgrade}
+                  disabled={!updaterEnabled}
+                  onChange={(e) => setUpdaterOnlyOnUpgrade(e.target.checked)}
+                />
+                <span>Restart only if version changed</span>
+              </label>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={updaterRunning}
+                onClick={handleRunUpdateNow}
+                style={{ marginLeft: 'auto', fontSize: 11.5, whiteSpace: 'nowrap' }}
+              >
+                {updaterRunning ? 'Updating…' : 'Update & Restart Now'}
+              </button>
+            </div>
+            {updaterState && (
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 5 }}>
+                Current: <code>{updaterState.currentVersion || 'unknown'}</code>
+                {updaterState.nextRunAt && updaterEnabled
+                  ? ` · Next: ${new Date(updaterState.nextRunAt).toLocaleString([], {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}`
+                  : ''}
+                {updaterState.lastRun?.finishedAt
+                  ? ` · Last: ${updaterState.lastRun.ok ? 'OK' : 'Failed'} (${
+                      updaterState.lastRun.versionAfter || 'n/a'
+                    })`
+                  : ''}
+              </div>
+            )}
+            {updaterNotice && (
+              <div style={{ fontSize: 11.5, color: 'var(--accent-primary)', marginTop: 4 }}>
+                {updaterNotice}
+              </div>
+            )}
+          </div>
 
           <div className="form-field" style={{ marginTop: 10 }}>
             <label>KLI MCP Server (for agy / MCP clients)</label>
