@@ -18,6 +18,7 @@ export default function CircularTracker({
   onClick,
 }) {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const displayPct = pct === null ? '—' : Math.round(clamped) + '%';
   const size = 36;
   const stroke = 3.2;
   const radius = (size - stroke) / 2;
@@ -41,7 +42,7 @@ export default function CircularTracker({
     <Tag
       {...(onClick ? { type: 'button', onClick } : {})}
       className="tracker-card"
-      title={tooltip || `${label}: ${clamped}%`}
+      title={tooltip || (pct === null ? label + ' unavailable' : `${label}: ${clamped}%`)}
     >
       <div className="tracker-ring-wrap">
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
@@ -77,7 +78,7 @@ export default function CircularTracker({
             />
           )}
         </svg>
-        <span className="tracker-ring-text">{Math.round(clamped)}%</span>
+        <span className="tracker-ring-text">{displayPct}</span>
       </div>
       <div className="tracker-meta">
         <span className="tracker-label">{label}</span>

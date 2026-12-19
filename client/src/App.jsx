@@ -962,7 +962,6 @@ export default function App() {
       <TopBar
         usage={usage}
         activeSession={activeSession}
-        githubWorker={githubStatus.workers?.[activeSessionName]}
         theme={theme}
         showGitDiff={showGitDiff}
         showUsageHistory={showUsageHistory}

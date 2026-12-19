@@ -34,7 +34,6 @@ function formatReset(ms) {
 export default function TopBar({
   usage,
   activeSession,
-  githubWorker,
   theme,
   showGitDiff,
   showUsageHistory,
@@ -85,21 +84,34 @@ export default function TopBar({
     autocompactThresholdPct: 80,
   };
 
-  const activeSessUsage =
-    (activeSession && usage?.sessions?.[activeSession.tmuxName]) || usage?.activeSession || null;
-
-  const ctxPct = activeSessUsage?.contextPct || 0;
-  const ctxTokens = activeSessUsage?.contextTokens || 0;
-  const ctxWindow = activeSessUsage?.contextWindowTokens || 200000;
-
-  const fiveHourPct = usage?.fiveHour?.pct || 0;
+  const isCodex = activeSession?.kind === 'codex';
+  const provider = isCodex ? 'Codex' : 'agy';
+  const activeSessUsage = activeSession
+    ? usage?.sessions?.[activeSession.tmuxName]
+    : usage?.activeSession;
+  const codex = activeSessUsage?.codexUsage;
+  const threshold = !isCodex && cfg.autocompactEnabled ? cfg.autocompactThresholdPct : null;
   const fiveHourReset = usage?.fiveHour?.resetText || formatReset(usage?.fiveHour?.resetInMs);
-
-  const weeklyPct = usage?.weekly?.pct || 0;
-  const weeklySub =
-    usage?.weekly?.resetText
-      ? `resets ${usage.weekly.resetText}`
-      : `${formatTokens(usage?.weekly?.tokens || 0)} tok`;
+  const trackers = [
+    {
+      label: 'Context',
+      pct: isCodex ? codex?.context : activeSessUsage?.contextPct ?? 0,
+      sublabel: isCodex ? 'Window used' : formatTokens(activeSessUsage?.contextTokens) + ' / ' + formatTokens(activeSessUsage?.contextWindowTokens || 200000),
+      thresholdPct: threshold,
+    },
+    {
+      label: '5h Quota',
+      pct: isCodex ? codex?.fiveHour : usage?.fiveHour?.pct ?? 0,
+      sublabel: isCodex ? 'Quota used' : 'resets ' + fiveHourReset,
+    },
+    {
+      label: 'Weekly',
+      pct: isCodex ? codex?.weekly : usage?.weekly?.pct ?? 0,
+      sublabel: isCodex ? 'Quota used' : usage?.weekly?.resetText
+        ? 'resets ' + usage.weekly.resetText
+        : formatTokens(usage?.weekly?.tokens) + ' tok',
+    },
+  ];
 
   return (
     <header className="topbar">
@@ -119,50 +131,38 @@ export default function TopBar({
         </div>
       </div>
 
-      {activeSession?.kind === 'codex' ? (
-        <div className="worker-git-info" aria-label="Codex usage">
-          <span>Codex</span>
-          {['context', 'fiveHour', 'weekly'].map((key) => <span key={key}>{({ context: 'Context', fiveHour: '5h', weekly: 'Weekly' })[key]}: {activeSessUsage?.codexUsage?.[key] == null ? '—' : `${activeSessUsage.codexUsage[key]}%`}</span>)}
+      <div className="topbar-trackers" role="group" aria-label={provider + ' usage'}>
+        {trackers.map(({ label, pct, sublabel, thresholdPct }) => (
+          <CircularTracker
+            key={label}
+            label={label}
+            pct={pct ?? null}
+            sublabel={pct == null ? 'Unavailable' : sublabel}
+            thresholdPct={thresholdPct}
+          />
+        ))}
 
-        </div>
-      ) : <div className="topbar-trackers">
-        <CircularTracker
-          label="Context"
-          sublabel={`${formatTokens(ctxTokens)} / ${formatTokens(ctxWindow)}`}
-          pct={ctxPct}
-          thresholdPct={cfg.autocompactEnabled ? cfg.autocompactThresholdPct : null}
-          tooltip={`Context window (${activeSessUsage?.source || 'estimated'}). Dot marks autocompact threshold (${cfg.autocompactThresholdPct}%).`}
-        />
-
-        <CircularTracker
-          label="5h Quota"
-          sublabel={`resets ${fiveHourReset}`}
-          pct={fiveHourPct}
-          tooltip={`Rolling 5-hour quota (${usage?.fiveHour?.source || 'estimated'} — run /usage in agy to sync).`}
-        />
-
-        <CircularTracker
-          label="Weekly"
-          sublabel={weeklySub}
-          pct={weeklyPct}
-          tooltip={`Weekly quota (${usage?.weekly?.source || 'estimated'} — run /usage in agy to sync).`}
-        />
-
-        <div className="autocompact-group">
-          <button
-            type="button"
-            className="autocompact-toggle"
-            onClick={onToggleAutocompact}
-            title={`Toggle autocompact (auto-runs /compact at ${cfg.autocompactThresholdPct}% context)`}
-          >
-            <span className={`ac-dot ${cfg.autocompactEnabled ? 'on' : ''}`} />
-            <span>
-              Auto-compact {cfg.autocompactEnabled ? `${cfg.autocompactThresholdPct}%` : 'OFF'}
-            </span>
+        {!isCodex && (
+          <div className="autocompact-group">
+            <button
+              type="button"
+              className="autocompact-toggle"
+              onClick={onToggleAutocompact}
+              title={`Toggle autocompact (auto-runs /compact at ${cfg.autocompactThresholdPct}% context)`}
+            >
+              <span className={`ac-dot ${cfg.autocompactEnabled ? 'on' : ''}`} />
+              <span>
+                Auto-compact {cfg.autocompactEnabled ? `${cfg.autocompactThresholdPct}%` : 'OFF'}
+              </span>
+            </button>
+          </div>
+        )}
+        {activeSession && !activeSession.suspended && ['agy', 'codex'].includes(activeSession.kind || 'agy') && (
+          <button type="button" className="icon-btn" onClick={onSyncUsage} title={'Refresh ' + provider + ' usage'}>
+            <RefreshCw size={13} />
           </button>
-        </div>
-        <button type="button" className="icon-btn" onClick={onSyncUsage} title="Refresh agy usage with /usage"><RefreshCw size={13} /></button>
-      </div>}
+        )}
+      </div>
 
       <div className="topbar-actions">
         <button
