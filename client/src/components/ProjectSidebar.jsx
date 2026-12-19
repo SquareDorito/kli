@@ -110,9 +110,9 @@ export default function ProjectSidebar({
             className="primary-cta"
             style={{ flex: 1, padding: '8px 10px' }}
             onClick={() => onOpenNewSession(selectedProjectId)}
-            title="Launch new agy session"
+            title="Launch new worker session"
           >
-            <span>+ agy</span>
+            <span>+ Worker</span>
           </button>
           <button
             type="button"
