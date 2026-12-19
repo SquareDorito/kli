@@ -9,7 +9,7 @@ function formatTokens(n) {
 export default function ClaudeStatusBar({ session, project, usage, ptyBackend, workerGitHub = null }) {
   const cfg = usage?.config || { autocompactEnabled: true, autocompactThresholdPct: 80 };
   const sessUsage = session ? usage?.sessions?.[session.tmuxName] : null;
-  const ctxPct = sessUsage?.contextPct || 0;
+  const ctxPct = session?.kind === 'codex' ? sessUsage?.codexUsage?.context : sessUsage?.contextPct || 0;
   const totalTokens = sessUsage?.totalTokens || 0;
   const costUsd = sessUsage?.costUsd || 0;
 
@@ -113,11 +113,11 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend, w
 
       <div className="csb-right">
         <span className="csb-item" title="Context window usage">
-          <span>ctx {Math.round(ctxPct)}%</span>
+          <span>ctx {ctxPct == null ? '—' : `${Math.round(ctxPct)}%`}</span>
           <span className="csb-ctx-bar">
             <span
               className="csb-ctx-fill"
-              style={{ width: `${Math.min(100, ctxPct)}%`, background: ctxColor }}
+              style={{ width: `${Math.min(100, ctxPct || 0)}%`, background: ctxColor }}
             />
           </span>
         </span>

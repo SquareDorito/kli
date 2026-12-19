@@ -123,7 +123,7 @@ export default function CommandPalette({
         id: 'act-sync-usage',
         group: 'Slash Commands',
         title: 'Sync usage from active worker',
-        hint: 'Use /usage or /status',
+        hint: 'Refresh the selected worker’s usage',
         icon: RefreshCw,
         run: () => onSyncUsage(),
       },

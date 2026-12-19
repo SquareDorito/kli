@@ -851,6 +851,11 @@ export default function TerminalPane({
           );
         })()}
 
+        {activeSession && githubWorkers[activeSession.tmuxName]?.git?.isGit && (() => {
+          const { git, github } = githubWorkers[activeSession.tmuxName];
+          return <div className="worker-git-info"><span title="Worker branch">{git.branch}{git.dirtyCount ? ` · ${git.dirtyCount} changed` : ''}</span>{github?.pr?.url && <a href={github.pr.url} target="_blank" rel="noreferrer">PR #{github.pr.number} · {github.ciState || 'unknown'}</a>}</div>;
+        })()}
+
         <div className="terminal-quick-actions">
           {activeSession.backend === 'rex' && (
             <button

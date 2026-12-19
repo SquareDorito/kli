@@ -119,18 +119,11 @@ export default function TopBar({
         </div>
       </div>
 
-      {githubWorker?.git?.isGit && (
-        <div className="worker-git-info" title="Selected worker Git status">
-          <GitBranch size={13} />
-          <span>{githubWorker.git.branch}{githubWorker.git.dirtyCount ? ` · ${githubWorker.git.dirtyCount} changed` : ''}</span>
-          {githubWorker.github?.pr?.url && <a href={githubWorker.github.pr.url} target="_blank" rel="noreferrer">PR #{githubWorker.github.pr.number} · {githubWorker.github.ciState || 'unknown'}</a>}
-        </div>
-      )}
       {activeSession?.kind === 'codex' ? (
         <div className="worker-git-info" aria-label="Codex usage">
           <span>Codex</span>
           {['context', 'fiveHour', 'weekly'].map((key) => <span key={key}>{({ context: 'Context', fiveHour: '5h', weekly: 'Weekly' })[key]}: {activeSessUsage?.codexUsage?.[key] == null ? '—' : `${activeSessUsage.codexUsage[key]}%`}</span>)}
-          <button type="button" className="icon-btn" onClick={onSyncUsage} title="Refresh Codex usage with /status"><RefreshCw size={13} /></button>
+
         </div>
       ) : <div className="topbar-trackers">
         <CircularTracker

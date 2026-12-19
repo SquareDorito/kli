@@ -77,6 +77,7 @@ import {
   verifyToken,
 } from './auth.js';
 import { usageTracker } from './usageTracker.js';
+import { collectCodexUsage } from './codexUsage.js';
 import { devLogMonitor } from './devLogMonitor.js';
 import { agyUpdater } from './agyUpdater.js';
 import { githubMonitor } from './githubMonitor.js';
@@ -625,9 +626,14 @@ app.post('/api/sessions/:tmuxName/sync-usage', async (req, res) => {
     if (!session || session.suspended || !['agy', 'codex'].includes(session.kind || 'agy')) throw new Error('Select a running agent worker');
     const status = usageTracker.getSnapshot().sessions?.[session.tmuxName]?.status;
     if (status === 'green' || status === 'red') throw new Error('Wait until the worker is idle before syncing usage');
-    const command = session.kind === 'codex' ? '/status' : '/usage';
-    await sendKeysToSession(session.tmuxName, command, true, { preferAgy: session.kind !== 'codex' });
-    res.json({ ok: true, command });
+    if (session.kind === 'codex') {
+      const usage = (await collectCodexUsage())[session.tmuxName];
+      if (!usage) throw new Error('Codex usage is not available yet');
+      usageTracker.updateCodexUsage(session.tmuxName, usage);
+      return res.json({ ok: true, command: 'Codex usage' });
+    }
+    await sendKeysToSession(session.tmuxName, '/usage', true, { preferAgy: true });
+    res.json({ ok: true, command: '/usage' });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1154,8 +1160,7 @@ wss.on('connection', async (ws, _request, url) => {
   const hasSeparateUsageStream = typeof ptyProc.onUsageChunk === 'function';
   if (hasSeparateUsageStream) {
     ptyProc.onUsageChunk((deltaText) => {
-      if (isCodex) usageTracker.ingestCodexStatus(tmuxName, deltaText);
-      else usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
+      if (!isCodex) usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
         ignoreAttachBurst: isRepaintBurst(),
       });
     });
@@ -1163,8 +1168,7 @@ wss.on('connection', async (ws, _request, url) => {
 
   ptyProc.onData((data) => {
     if (!hasSeparateUsageStream) {
-      if (isCodex) usageTracker.ingestCodexStatus(tmuxName, data);
-      else usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
+      if (!isCodex) usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
         ignoreAttachBurst: isRepaintBurst(),
       });
     }
@@ -1333,6 +1337,15 @@ server.listen(PORT, () => {
       pollContexts().catch(() => {});
     }, contextPollMs);
   }
+
+  const pollCodex = async () => {
+    try {
+      const sessions = await collectCodexUsage();
+      for (const [name, usage] of Object.entries(sessions)) usageTracker.updateCodexUsage(name, usage);
+    } catch { /* tmux or Codex may not be running. */ }
+  };
+  setTimeout(pollCodex, 1500);
+  setInterval(pollCodex, 15000);
 
   devLogMonitor.start();
   agyUpdater.start();

@@ -1,0 +1,9 @@
+import { test } from 'node:test';
+import { strict as assert } from 'node:assert';
+import { parseCodexUsage } from './codexUsage.js';
+
+test('reads latest Codex context and quota values, ignoring partial output', () => {
+  const event = { payload: { type: 'token_count', info: { model_context_window: 200000, last_token_usage: { total_tokens: 50000 } }, rate_limits: { primary: { used_percent: 38, window_minutes: 300 }, secondary: { used_percent: 6, window_minutes: 10080 } } } };
+  assert.deepEqual(parseCodexUsage(`${JSON.stringify(event)}\n{`), { context: 25, fiveHour: 38, weekly: 6 });
+  assert.equal(parseCodexUsage('{}\n'), null);
+});

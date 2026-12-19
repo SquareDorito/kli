@@ -816,7 +816,7 @@ export default function App() {
     if (!activeSession) return;
     const res = await fetch(`/api/sessions/${encodeURIComponent(activeSession.tmuxName)}/sync-usage`, { method: 'POST' });
     const result = await res.json();
-    showToast(res.ok ? `Sent ${result.command} to sync usage` : result.error || 'Could not sync usage');
+    showToast(res.ok ? `Synced ${result.command}` : result.error || 'Could not sync usage');
   };
 
   const handleRenameSession = async (tmuxName, label) => {

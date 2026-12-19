@@ -1,0 +1,62 @@
+import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const run = promisify(execFile);
+
+export function parseCodexUsage(text) {
+  for (const line of text.split('\n').reverse()) {
+    try {
+      const event = JSON.parse(line);
+      const payload = event.payload;
+      if (payload?.type !== 'token_count') continue;
+      const info = payload.info;
+      const last = info?.last_token_usage;
+      const window = info?.model_context_window;
+      const limits = payload.rate_limits;
+      const result = {};
+      if (last && window > 0 && Number.isFinite(last.total_tokens)) result.context = Math.min(100, Math.round(last.total_tokens / window * 100));
+      for (const limit of [limits?.primary, limits?.secondary]) {
+        if (!Number.isFinite(limit?.used_percent)) continue;
+        if (limit.window_minutes === 300) result.fiveHour = limit.used_percent;
+        if (limit.window_minutes === 10080) result.weekly = limit.used_percent;
+      }
+      if (Object.keys(result).length) return result;
+    } catch { /* Ignore incomplete lines. */ }
+  }
+  return null;
+}
+
+export async function collectCodexUsage() {
+  const [panes, processes] = await Promise.all([
+    run('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}']),
+    run('ps', ['-A', '-o', 'pid=,ppid=,comm=']),
+  ]);
+  const parents = new Map();
+  const codex = [];
+  for (const line of processes.stdout.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!m) continue;
+    parents.set(m[1], m[2]);
+    if (/(?:^|\/)codex$/.test(m[3])) codex.push(m[1]);
+  }
+  const paneMap = new Map(panes.stdout.trim().split('\n').map(line => { const [name, pid] = line.split('\t'); return [pid, name]; }));
+  const result = {};
+  for (const pid of codex) {
+    let ancestor = pid;
+    const seen = new Set();
+    while (ancestor && !paneMap.has(ancestor) && !seen.has(ancestor)) { seen.add(ancestor); ancestor = parents.get(ancestor); }
+    const session = paneMap.get(ancestor);
+    if (!session?.startsWith('kli_')) continue;
+    try {
+      const files = await run('lsof', ['-p', pid, '-Fn'], { maxBuffer: 1024 * 1024 });
+      const filename = files.stdout.split('\n').find(line => /^n.*\/sessions\/.*rollout-.*\.jsonl$/.test(line))?.slice(1);
+      if (!filename) continue;
+      const fd = fs.openSync(filename, 'r');
+      let text;
+      try { const size = fs.fstatSync(fd).size; const length = Math.min(size, 512 * 1024); const buffer = Buffer.alloc(length); fs.readSync(fd, buffer, 0, length, size - length); text = buffer.toString('utf8'); } finally { fs.closeSync(fd); }
+      const usage = parseCodexUsage(text);
+      if (usage) result[session] = usage;
+    } catch { /* Process may have exited. */ }
+  }
+  return result;
+}
