@@ -244,7 +244,9 @@ export async function listTmuxSessions() {
     });
   }
 
-  return [...live, ...suspended];
+  return [...live, ...suspended].map((session) => session.kind === 'codex'
+    ? { ...session, codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null }
+    : session);
 }
 
 async function buildLaunchSpec({
@@ -256,6 +258,7 @@ async function buildLaunchSpec({
   sandbox = false,
   continueLast = false,
   resumeConversationId = '',
+  codexCompactTokenLimit = null,
   initialPrompt = '',
   customCommand = '',
 } = {}) {
@@ -283,6 +286,9 @@ async function buildLaunchSpec({
   if (kind === 'codex') {
     const args = ['codex', '--yolo', '--dangerously-bypass-hook-trust'];
     if (model && model !== 'default') args.push('--model', model);
+    if (codexCompactTokenLimit !== null) {
+      args.push('-c', 'model_auto_compact_token_limit=' + codexCompactTokenLimit);
+    }
     if (continueLast) args.push('resume', '--last');
     if (initialPrompt && initialPrompt.trim()) args.push(initialPrompt.trim());
     const line = args.map(shellQuote).join(' ');
@@ -430,6 +436,16 @@ export async function createTmuxSession({
   return meta;
 }
 
+export function setCodexCompactTokenLimit(tmuxName, limit) {
+  if (!tmuxName.startsWith(SESSION_PREFIX) || getSessionMeta(tmuxName)?.kind !== 'codex') {
+    throw new Error('Select a Codex worker');
+  }
+  if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1)) {
+    throw new Error('Enter a positive whole number of tokens or use the default');
+  }
+  return updateSessionMeta(tmuxName, { codexCompactTokenLimit: limit });
+}
+
 export async function renameTmuxSession(tmuxName, label, { concise = false } = {}) {
   if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Invalid KLI session name');
@@ -522,6 +538,7 @@ export async function wakeTmuxSession(tmuxName) {
     sandbox: Boolean(meta.sandbox),
     continueLast: kind === 'agy',
     resumeConversationId: kind === 'agy' ? meta.agyConversationId || '' : '',
+    codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
     customCommand: meta.customCommand || '',
   });
 
@@ -663,6 +680,7 @@ export async function restartTmuxSession(tmuxName) {
     sandbox: Boolean(meta.sandbox),
     continueLast: kind === 'agy',
     resumeConversationId,
+    codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
     customCommand: meta.customCommand || '',
   });
 
@@ -810,6 +828,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           sandbox: Boolean(meta.sandbox),
           continueLast: kind === 'agy' ? Boolean(continueLast) : false,
           resumeConversationId: kind === 'agy' && continueLast ? meta.agyConversationId || '' : '',
+          codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
           customCommand: meta.customCommand || '',
         });
 

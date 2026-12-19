@@ -31,6 +31,69 @@ function formatReset(ms) {
   return `${m}m`;
 }
 
+function CodexCompactionControl({ session, onSave }) {
+  const dialog = useRef(null);
+  const [value, setValue] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const limit = session.codexCompactTokenLimit;
+
+  const open = () => {
+    setValue(limit == null ? '' : String(limit));
+    setError('');
+    dialog.current.showModal();
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await onSave(session.tmuxName, value === '' ? null : Number(value));
+      dialog.current?.close();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="autocompact-group">
+      <button type="button" className="autocompact-toggle" onClick={open} aria-haspopup="dialog">
+        Auto-compact {limit == null ? '· Default' : `· ${formatTokens(limit)} tok`}
+      </button>
+      <dialog ref={dialog} className="compaction-dialog" aria-labelledby="codex-compaction-title">
+        <form className="modal-card" onSubmit={submit}>
+          <div className="modal-header">
+            <span className="modal-title" id="codex-compaction-title">Codex auto-compact</span>
+          </div>
+          <div className="modal-body">
+            <label className="field">
+              <span>Threshold in tokens</span>
+              <input
+                type="number"
+                min="1"
+                max={Number.MAX_SAFE_INTEGER}
+                step="1"
+                placeholder="Use Codex default"
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+              />
+            </label>
+            <p>Applies to {session.label} on its next launch. Leave blank to use the configured default.</p>
+            {error && <p role="alert">{error}</p>}
+          </div>
+          <div className="modal-footer">
+            <button className="btn-ghost" type="button" onClick={() => dialog.current.close()}>Cancel</button>
+            <button className="btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+          </div>
+        </form>
+      </dialog>
+    </div>
+  );
+}
+
 export default function TopBar({
   usage,
   activeSession,
@@ -43,6 +106,7 @@ export default function TopBar({
   onToggleMobileSidebar,
   onToggleTheme,
   onToggleAutocompact,
+  onSaveCodexCompaction,
   onManualCompact,
   onSyncUsage,
   onToggleGitDiff,
@@ -142,7 +206,9 @@ export default function TopBar({
           />
         ))}
 
-        {!isCodex && (
+        {isCodex ? (
+          <CodexCompactionControl key={activeSession.tmuxName} session={activeSession} onSave={onSaveCodexCompaction} />
+        ) : (
           <div className="autocompact-group">
             <button
               type="button"

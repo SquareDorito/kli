@@ -2756,3 +2756,18 @@ button.tracker-card:hover {
 .worker-git-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; }
 .worker-git-info span { overflow: hidden; text-overflow: ellipsis; }
 .worker-git-info a { color: var(--accent-primary); }
+
+.compaction-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.compaction-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.compaction-dialog .modal-card {
+  width: min(420px, calc(100vw - 32px));
+}

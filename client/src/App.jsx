@@ -812,6 +812,20 @@ export default function App() {
     });
   };
 
+  const handleSaveCodexCompaction = async (tmuxName, tokenLimit) => {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(tmuxName)}/codex-compaction`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tokenLimit }),
+    });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result.error || 'Could not save the compaction threshold');
+    setSessions((current) => current.map((session) => session.tmuxName === tmuxName
+      ? { ...session, codexCompactTokenLimit: result.tokenLimit }
+      : session));
+    showToast('Compaction threshold saved for the next launch');
+  };
+
   const handleSyncUsage = async () => {
     if (!activeSession) return;
     const res = await fetch(`/api/sessions/${encodeURIComponent(activeSession.tmuxName)}/sync-usage`, { method: 'POST' });
@@ -971,6 +985,7 @@ export default function App() {
         onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
         onToggleTheme={toggleTheme}
         onToggleAutocompact={handleToggleAutocompact}
+        onSaveCodexCompaction={handleSaveCodexCompaction}
         onManualCompact={handleManualCompact}
         onSyncUsage={handleSyncUsage}
         onToggleGitDiff={() => {
