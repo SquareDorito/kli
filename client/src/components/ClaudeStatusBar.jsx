@@ -1,12 +1,12 @@
 import React from 'react';
-import { GitBranch, Folder, Cpu, Shield, Sparkles } from 'lucide-react';
+import { GitBranch, GitPullRequest, Folder, Cpu, Shield, Sparkles } from 'lucide-react';
 
 function formatTokens(n) {
   if (!n || n < 1000) return `${n || 0}`;
   return `${(n / 1000).toFixed(1)}k`;
 }
 
-export default function ClaudeStatusBar({ session, project, usage, ptyBackend }) {
+export default function ClaudeStatusBar({ session, project, usage, ptyBackend, workerGitHub = null }) {
   const cfg = usage?.config || { autocompactEnabled: true, autocompactThresholdPct: 80 };
   const sessUsage = session ? usage?.sessions?.[session.tmuxName] : null;
   const ctxPct = sessUsage?.contextPct || 0;
@@ -15,9 +15,30 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend })
 
   const mode = session?.mode || 'auto';
   const model = sessUsage?.model || session?.model || 'default';
-  const branch = project?.branch || null;
-  const dirty = project?.dirtyCount || 0;
+  const wGit = workerGitHub?.git?.isGit ? workerGitHub.git : null;
+  const wGh = workerGitHub?.github || null;
+  const branch = wGit?.branch || project?.branch || null;
+  const dirty = wGit ? wGit.dirtyCount : project?.dirtyCount || 0;
+  const ahead = wGit?.ahead || 0;
+  const behind = wGit?.behind || 0;
   const displayPath = project?.displayPath || session?.currentPath || '~';
+
+  const ciColor =
+    wGh?.ciState === 'passing'
+      ? 'var(--accent-sage)'
+      : wGh?.ciState === 'failing'
+        ? 'var(--accent-coral)'
+        : wGh?.ciState === 'pending'
+          ? 'var(--accent-amber)'
+          : 'var(--text-secondary)';
+  const ciIcon =
+    wGh?.ciState === 'passing'
+      ? '✓'
+      : wGh?.ciState === 'failing'
+        ? '✕'
+        : wGh?.ciState === 'pending'
+          ? '◷'
+          : '';
 
   const ctxColor =
     ctxPct >= cfg.autocompactThresholdPct
@@ -46,13 +67,42 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend })
         <span className="csb-sep">│</span>
 
         {branch && (
-          <span className="csb-item" style={{ color: 'var(--accent-sky)' }}>
+          <span
+            className="csb-item"
+            style={{ color: wGit?.isWorktree ? 'var(--accent-amber)' : 'var(--accent-sky)' }}
+            title={`${wGit?.isWorktree ? 'Worktree branch' : 'Branch'}: ${branch}${
+              wGit?.compareRef ? ` (vs ${wGit.compareRef})` : ''
+            }`}
+          >
             <GitBranch size={11} />
             <span>
               {branch}
-              {dirty > 0 ? ` • ${dirty}` : ''}
+              {dirty > 0 ? ` •${dirty}` : ''}
+              {ahead > 0 ? ` +${ahead}` : ''}
+              {behind > 0 ? ` -${behind}` : ''}
             </span>
           </span>
+        )}
+
+        {wGh && (wGh.pr || (wGh.ciState && wGh.ciState !== 'none')) && (
+          <a
+            href={wGh.pr?.url || wGh.latestRun?.url || '#'}
+            target="_blank"
+            rel="noreferrer"
+            className="csb-item"
+            style={{ color: ciColor, textDecoration: 'none' }}
+            title={
+              wGh.pr
+                ? `PR #${wGh.pr.number}: ${wGh.pr.title} · CI ${wGh.ciState} (${wGh.passingCount}/${wGh.totalChecks})`
+                : `CI ${wGh.ciState}: ${wGh.latestRun?.name || 'GitHub Actions'}`
+            }
+          >
+            <GitPullRequest size={11} />
+            <span>
+              {wGh.pr ? `#${wGh.pr.number}` : 'CI'}
+              {ciIcon ? ` ${ciIcon}` : ''}
+            </span>
+          </a>
         )}
 
         <span className="csb-item" style={{ color: 'var(--text-secondary)' }} title={displayPath}>

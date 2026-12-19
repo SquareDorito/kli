@@ -64,6 +64,12 @@ export default function App() {
     unreadCount: 0,
     monitoredServers: [],
   });
+  const [githubStatus, setGithubStatus] = useState({
+    config: { enabled: true, notifyOnCiFail: true, notifyOnCiPass: true, onlyWhenIdle: true },
+    ghAvailable: null,
+    workers: {},
+    events: [],
+  });
   const [tabOrder, setTabOrder] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('kli-worker-order') || '[]');
@@ -175,16 +181,18 @@ export default function App() {
     try {
       const authed = await checkAuth();
       if (!authed) return;
-      const [projRes, healthRes, usageRes, portsRes] = await Promise.all([
+      const [projRes, healthRes, usageRes, portsRes, ghRes] = await Promise.all([
         fetch('/api/projects'),
         fetch('/api/health'),
         fetch('/api/usage'),
         fetch('/api/ports'),
+        fetch('/api/github/status').catch(() => ({ ok: false })),
       ]);
       const projData = await projRes.json();
       const healthData = await healthRes.json();
       const usageData = await usageRes.json();
       const portsData = portsRes.ok ? await portsRes.json() : { ports: {} };
+      const ghData = ghRes.ok ? await ghRes.json() : null;
 
       const nextProjects = projData.projects || [];
       const nextSessions = projData.sessions || [];
@@ -193,6 +201,7 @@ export default function App() {
       setEnvHealth(healthData.env || null);
       setUsage(projData.usage || usageData);
       setPortsBySession(portsData.ports || {});
+      if (ghData) setGithubStatus(ghData);
 
       setSelectedProjectId((prev) => {
         if (prev && nextProjects.some((p) => p.id === prev)) return prev;
@@ -420,6 +429,19 @@ export default function App() {
             );
           } else if (msg.type === 'dev-monitor-updated' && msg.state) {
             setDevMonitor(msg.state);
+          } else if (msg.type === 'github-status-updated' && msg.state) {
+            setGithubStatus(msg.state);
+          } else if (msg.type === 'github-ci-event' && msg.event) {
+            if (msg.state) setGithubStatus(msg.state);
+            const ev = msg.event;
+            const ref = ev.prNumber ? `PR #${ev.prNumber}` : ev.branch;
+            const verb = ev.ciState === 'failing' ? 'CI failed' : 'CI passed';
+            const note = ev.notified
+              ? `→ messaged ${ev.workerLabel}`
+              : ev.status === 'queued_busy'
+                ? `(queued while ${ev.workerLabel} busy)`
+                : '';
+            showToast(`${verb} on ${ref} ${note}`.trim());
           } else if (msg.type === 'dev-server-error' && msg.error) {
             if (msg.state) setDevMonitor(msg.state);
             const err = msg.error;
@@ -1007,6 +1029,7 @@ export default function App() {
           onChangePreferredBackend={setPreferredBackend}
           attentionSessions={attentionSessions}
           portsBySession={portsBySession}
+          githubWorkers={githubStatus.workers || {}}
           onSelectProject={setSelectedProjectId}
           onSelectSession={(tmuxName) => {
             handleSelectSession(tmuxName);
@@ -1047,6 +1070,7 @@ export default function App() {
           usage={usage}
           ptyBackend={ptyBackend}
           attentionSessions={attentionSessions}
+          githubWorkers={githubStatus.workers || {}}
           onPtyBackendChange={setPtyBackend}
           onSelectSession={handleSelectSession}
           onKillSession={handleKillSession}
@@ -1067,6 +1091,11 @@ export default function App() {
         <GitDiffDrawer
           open={showGitDiff}
           project={activeProject}
+          activeSession={activeSession}
+          githubStatus={githubStatus}
+          onGithubStatusChange={setGithubStatus}
+          onFocusSession={handleSelectSession}
+          onToast={showToast}
           onClose={() => setShowGitDiff(false)}
           onPreviewFile={(filePath, basePath) =>
             setFilePreviewTarget({ path: filePath, basePath })

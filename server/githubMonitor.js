@@ -1,0 +1,788 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { EventEmitter } from 'node:events';
+import { listTmuxSessions, sendKeysToSession } from './tmuxManager.js';
+import { usageTracker } from './usageTracker.js';
+
+const execFileAsync = promisify(execFile);
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CONFIG_FILE = path.join(DATA_DIR, 'github-monitor.json');
+
+export const DEFAULT_GITHUB_CONFIG = {
+  enabled: true,
+  notifyOnCiFail: true,
+  notifyOnCiPass: true,
+  onlyWhenIdle: true,
+  gitPollIntervalMs: 12_000,
+  ghPollIntervalMs: 45_000,
+};
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function loadConfig(configFile = CONFIG_FILE) {
+  try {
+    if (!fs.existsSync(configFile)) return { ...DEFAULT_GITHUB_CONFIG };
+    const parsed = JSON.parse(fs.readFileSync(configFile, 'utf-8'));
+    return { ...DEFAULT_GITHUB_CONFIG, ...(parsed || {}) };
+  } catch {
+    return { ...DEFAULT_GITHUB_CONFIG };
+  }
+}
+
+function saveConfig(cfg, configFile = CONFIG_FILE) {
+  ensureDataDir();
+  fs.mkdirSync(path.dirname(configFile), { recursive: true });
+  fs.writeFileSync(configFile, JSON.stringify(cfg, null, 2));
+}
+
+/**
+ * Parses `git status --porcelain=v2 --branch` output into structured branch,
+ * ahead/behind, and staged/unstaged/untracked counts.
+ */
+export function parsePorcelainV2(stdout) {
+  let branch = null;
+  let headSha = null;
+  let upstream = null;
+  let ahead = 0;
+  let behind = 0;
+  let hasUpstreamInfo = false;
+  let stagedCount = 0;
+  let unstagedCount = 0;
+  let untrackedCount = 0;
+  let conflictedCount = 0;
+
+  for (const rawLine of String(stdout || '').split('\n')) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+
+    if (line.startsWith('# branch.oid ')) {
+      const oid = line.slice('# branch.oid '.length).trim();
+      if (oid && oid !== '(initial)') headSha = oid.slice(0, 7);
+    } else if (line.startsWith('# branch.head ')) {
+      const h = line.slice('# branch.head '.length).trim();
+      if (h && h !== '(detached)') branch = h;
+    } else if (line.startsWith('# branch.upstream ')) {
+      upstream = line.slice('# branch.upstream '.length).trim() || null;
+    } else if (line.startsWith('# branch.ab ')) {
+      const m = line.match(/\+(\d+)\s+-(\d+)/);
+      if (m) {
+        ahead = Number(m[1]) || 0;
+        behind = Number(m[2]) || 0;
+        hasUpstreamInfo = true;
+      }
+    } else if (line.startsWith('? ')) {
+      untrackedCount += 1;
+    } else if (line.startsWith('u ')) {
+      conflictedCount += 1;
+      unstagedCount += 1;
+    } else if (line.startsWith('1 ') || line.startsWith('2 ')) {
+      const xy = line.slice(2, 4);
+      const x = xy[0] || '.';
+      const y = xy[1] || '.';
+      if (x !== '.') stagedCount += 1;
+      if (y !== '.') unstagedCount += 1;
+    }
+  }
+
+  const dirtyCount = stagedCount + unstagedCount + untrackedCount;
+  return {
+    branch: branch || (headSha ? `detached@${headSha}` : 'unknown'),
+    detached: !branch,
+    headSha,
+    upstream,
+    ahead,
+    behind,
+    hasUpstreamInfo,
+    dirtyCount,
+    stagedCount,
+    unstagedCount,
+    untrackedCount,
+    conflictedCount,
+  };
+}
+
+/**
+ * Extracts `owner/repo` from HTTPS or SSH GitHub remote URLs.
+ */
+export function parseGitHubRepoSlug(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return null;
+  const sshMatch = raw.match(/github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i);
+  if (sshMatch) {
+    return `${sshMatch[1]}/${sshMatch[2]}`;
+  }
+  return null;
+}
+
+const FAIL_CONCLUSIONS = new Set([
+  'FAILURE',
+  'TIMED_OUT',
+  'CANCELLED',
+  'ACTION_REQUIRED',
+  'STARTUP_FAILURE',
+  'ERROR',
+  'STALE',
+]);
+
+const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+
+/**
+ * Normalizes GitHub `statusCheckRollup` entries (CheckRun or StatusContext)
+ * or fallback Actions workflow run into a single CI summary.
+ */
+export function summarizeChecks(rollup, fallbackRun = null) {
+  const checks = [];
+
+  if (Array.isArray(rollup) && rollup.length > 0) {
+    for (const item of rollup) {
+      if (!item || typeof item !== 'object') continue;
+      // CheckRun uses `name`, `status`, `conclusion`, `detailsUrl`
+      // StatusContext uses `context`, `state`, `targetUrl`
+      const name = String(item.name || item.context || 'check').trim();
+      const rawStatus = String(item.status || '').toUpperCase();
+      const rawConclusion = String(item.conclusion || item.state || '').toUpperCase();
+      const url = item.detailsUrl || item.targetUrl || null;
+
+      let state = 'pending';
+      if (FAIL_CONCLUSIONS.has(rawConclusion)) {
+        state = 'failing';
+      } else if (PASS_CONCLUSIONS.has(rawConclusion)) {
+        state = 'passing';
+      } else if (rawStatus === 'COMPLETED' && !rawConclusion) {
+        state = 'passing';
+      } else if (rawConclusion === 'PENDING' || rawConclusion === 'EXPECTED') {
+        state = 'pending';
+      }
+
+      checks.push({
+        name,
+        state,
+        status: rawStatus || rawConclusion || 'PENDING',
+        conclusion: rawConclusion || null,
+        url,
+      });
+    }
+  } else if (fallbackRun && typeof fallbackRun === 'object') {
+    const rawStatus = String(fallbackRun.status || '').toUpperCase();
+    const rawConclusion = String(fallbackRun.conclusion || '').toUpperCase();
+    let state = 'pending';
+    if (FAIL_CONCLUSIONS.has(rawConclusion)) {
+      state = 'failing';
+    } else if (PASS_CONCLUSIONS.has(rawConclusion)) {
+      state = 'passing';
+    } else if (rawStatus === 'COMPLETED' && !rawConclusion) {
+      state = 'passing';
+    }
+
+    checks.push({
+      name: String(fallbackRun.name || fallbackRun.displayTitle || 'GitHub Actions').trim(),
+      state,
+      status: rawStatus || 'UNKNOWN',
+      conclusion: rawConclusion || null,
+      url: fallbackRun.url || null,
+    });
+  }
+
+  const totalChecks = checks.length;
+  const failingChecks = checks.filter((c) => c.state === 'failing');
+  const pendingChecks = checks.filter((c) => c.state === 'pending');
+  const passingChecks = checks.filter((c) => c.state === 'passing');
+
+  let ciState = 'none';
+  if (failingChecks.length > 0) {
+    ciState = 'failing';
+  } else if (pendingChecks.length > 0) {
+    ciState = 'pending';
+  } else if (passingChecks.length > 0) {
+    ciState = 'passing';
+  }
+
+  return {
+    ciState,
+    totalChecks,
+    passingCount: passingChecks.length,
+    failingCount: failingChecks.length,
+    pendingCount: pendingChecks.length,
+    checks: checks.slice(0, 20),
+    failedChecks: failingChecks.slice(0, 8),
+  };
+}
+
+/**
+ * Formats the automated hook message injected into an agy worker when CI transitions.
+ */
+export function formatCiHookPrompt(event) {
+  const refLabel = event.prNumber
+    ? `PR #${event.prNumber} (${event.branch}${event.headSha ? ` @ ${event.headSha}` : ''})`
+    : `branch ${event.branch}${event.headSha ? ` @ ${event.headSha}` : ''}`;
+
+  if (event.ciState === 'failing') {
+    const failedList = (event.failedChecks || [])
+      .map((c) => (c.url ? `${c.name} (${c.url})` : c.name))
+      .join(', ');
+    const prLink = event.prUrl ? ` ${event.prUrl}` : '';
+    return `[GitHub CI Failed on ${refLabel}]: ${
+      failedList || 'One or more checks failed'
+    }.${prLink} — Please inspect the failure (e.g. \`gh run view --log-failed\` or \`gh pr checks\`), fix the root cause, re-verify locally, and push an update.`;
+  }
+
+  const checkNote =
+    event.totalChecks > 0
+      ? `all ${event.passingCount}/${event.totalChecks} check${event.totalChecks === 1 ? '' : 's'} passed`
+      : 'CI checks passed';
+  const prLink = event.prUrl ? ` (${event.prUrl})` : '';
+  return `[GitHub CI Passed on ${refLabel}]: ${checkNote}!${prLink} Your latest push is green and ready for review/merge.`;
+}
+
+async function inspectLocalGitStatus(cwd, execImpl = execFileAsync) {
+  if (!cwd || !fs.existsSync(cwd)) return null;
+
+  try {
+    const { stdout: statusOut } = await execImpl(
+      'git',
+      ['-C', cwd, 'status', '--porcelain=v2', '--branch'],
+      { timeout: 3000 }
+    );
+    const parsed = parsePorcelainV2(statusOut);
+
+    // Detect whether this checkout is a linked git worktree vs primary repo checkout
+    let isWorktree = false;
+    try {
+      const { stdout: dirOut } = await execImpl(
+        'git',
+        ['-C', cwd, 'rev-parse', '--git-dir', '--git-common-dir'],
+        { timeout: 2000 }
+      );
+      const [gitDirRaw, commonDirRaw] = dirOut.trim().split('\n');
+      if (gitDirRaw && commonDirRaw) {
+        const resolvedGitDir = path.resolve(cwd, gitDirRaw.trim());
+        const resolvedCommonDir = path.resolve(cwd, commonDirRaw.trim());
+        isWorktree = resolvedGitDir !== resolvedCommonDir;
+      }
+    } catch {
+      // ignore worktree check failure
+    }
+
+    // If no upstream tracking branch is set, compare against origin/main or origin/master
+    let ahead = parsed.ahead;
+    let behind = parsed.behind;
+    let compareRef = parsed.upstream;
+
+    if (!parsed.hasUpstreamInfo && !parsed.detached) {
+      for (const candidate of ['origin/main', 'origin/master', 'main', 'master']) {
+        if (candidate === parsed.branch) continue;
+        try {
+          const { stdout: lrOut } = await execImpl(
+            'git',
+            ['-C', cwd, 'rev-list', '--left-right', '--count', `${candidate}...HEAD`],
+            { timeout: 2000 }
+          );
+          const parts = lrOut.trim().split(/\s+/);
+          if (parts.length === 2) {
+            behind = Number(parts[0]) || 0;
+            ahead = Number(parts[1]) || 0;
+            compareRef = candidate;
+            break;
+          }
+        } catch {
+          // try next base ref
+        }
+      }
+    }
+
+    let repoSlug = null;
+    try {
+      const { stdout: remoteOut } = await execImpl(
+        'git',
+        ['-C', cwd, 'remote', 'get-url', 'origin'],
+        { timeout: 2000 }
+      );
+      repoSlug = parseGitHubRepoSlug(remoteOut);
+    } catch {
+      // no origin remote
+    }
+
+    return {
+      isGit: true,
+      cwd,
+      isWorktree,
+      branch: parsed.branch,
+      detached: parsed.detached,
+      headSha: parsed.headSha,
+      upstream: parsed.upstream,
+      compareRef,
+      ahead,
+      behind,
+      dirtyCount: parsed.dirtyCount,
+      stagedCount: parsed.stagedCount,
+      unstagedCount: parsed.unstagedCount,
+      untrackedCount: parsed.untrackedCount,
+      conflictedCount: parsed.conflictedCount,
+      repoSlug,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return {
+      isGit: false,
+      cwd,
+      updatedAt: Date.now(),
+    };
+  }
+}
+
+async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync) {
+  if (!repoSlug || !branch || branch.startsWith('detached@')) return null;
+
+  let pr = null;
+  let latestRun = null;
+  let ciSummary = summarizeChecks([], null);
+
+  // 1. Check for an open PR matching this branch
+  try {
+    const { stdout } = await execImpl(
+      'gh',
+      [
+        'pr',
+        'list',
+        '--repo',
+        repoSlug,
+        '--head',
+        branch,
+        '--state',
+        'open',
+        '--limit',
+        '1',
+        '--json',
+        'number,title,url,state,isDraft,mergeable,reviewDecision,headRefOid,statusCheckRollup',
+      ],
+      { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    const list = JSON.parse(stdout || '[]');
+    if (Array.isArray(list) && list.length > 0) {
+      const item = list[0];
+      pr = {
+        number: item.number,
+        title: item.title || '',
+        url: item.url || '',
+        state: item.state || 'OPEN',
+        isDraft: Boolean(item.isDraft),
+        mergeable: item.mergeable || null,
+        reviewDecision: item.reviewDecision || null,
+        headSha: item.headRefOid ? String(item.headRefOid).slice(0, 7) : null,
+      };
+      ciSummary = summarizeChecks(item.statusCheckRollup || [], null);
+    }
+  } catch {
+    // ignore gh pr list failures (e.g. offline/unauthenticated)
+  }
+
+  // 2. If no PR checks were found, inspect latest Actions workflow run on this branch
+  if (ciSummary.ciState === 'none') {
+    try {
+      const { stdout } = await execImpl(
+        'gh',
+        [
+          'run',
+          'list',
+          '--repo',
+          repoSlug,
+          '--branch',
+          branch,
+          '--limit',
+          '1',
+          '--json',
+          'databaseId,name,displayTitle,status,conclusion,url,headSha',
+        ],
+        { timeout: 10_000, maxBuffer: 1024 * 1024 }
+      );
+      const runs = JSON.parse(stdout || '[]');
+      if (Array.isArray(runs) && runs.length > 0) {
+        const r = runs[0];
+        latestRun = {
+          id: r.databaseId,
+          name: r.name || r.displayTitle || 'GitHub Actions',
+          status: r.status || null,
+          conclusion: r.conclusion || null,
+          url: r.url || null,
+          headSha: r.headSha ? String(r.headSha).slice(0, 7) : null,
+        };
+        ciSummary = summarizeChecks([], latestRun);
+      }
+    } catch {
+      // ignore repos without GitHub Actions
+    }
+  }
+
+  return {
+    repoSlug,
+    branch,
+    pr,
+    latestRun,
+    ...ciSummary,
+    fetchedAt: Date.now(),
+  };
+}
+
+export class GitHubMonitor extends EventEmitter {
+  constructor(options = {}) {
+    super();
+    this.configFile = options.configFile || CONFIG_FILE;
+    this.execImpl = options.execImpl || execFileAsync;
+    this.listSessionsImpl = options.listSessionsImpl || listTmuxSessions;
+    this.sendKeysImpl = options.sendKeysImpl || sendKeysToSession;
+    this.usageTrackerImpl = options.usageTrackerImpl || usageTracker;
+
+    this.config = loadConfig(this.configFile);
+    this.ghAvailable = null;
+    this.workers = {}; // tmuxName -> combined git + github status
+    this.events = []; // recent CI transition events (newest first, max 40)
+    this._ghCache = new Map(); // `${repoSlug}:${branch}` -> gh info
+    this._lastCiByWorker = new Map(); // tmuxName -> { key, ciState }
+    this._pendingCiEventByWorker = new Map(); // tmuxName -> event waiting for worker to go idle
+    this.lastGitPollAt = null;
+    this.lastGhPollAt = null;
+    this._gitTimer = null;
+    this._ghTimer = null;
+    this._gitPolling = false;
+    this._ghPolling = false;
+  }
+
+  getState() {
+    return {
+      config: { ...this.config },
+      ghAvailable: this.ghAvailable,
+      workers: { ...this.workers },
+      events: this.events.slice(0, 40),
+      lastGitPollAt: this.lastGitPollAt,
+      lastGhPollAt: this.lastGhPollAt,
+    };
+  }
+
+  updateConfig(patch = {}) {
+    if (typeof patch.enabled === 'boolean') this.config.enabled = patch.enabled;
+    if (typeof patch.notifyOnCiFail === 'boolean') {
+      this.config.notifyOnCiFail = patch.notifyOnCiFail;
+    }
+    if (typeof patch.notifyOnCiPass === 'boolean') {
+      this.config.notifyOnCiPass = patch.notifyOnCiPass;
+    }
+    if (typeof patch.onlyWhenIdle === 'boolean') {
+      this.config.onlyWhenIdle = patch.onlyWhenIdle;
+    }
+    saveConfig(this.config, this.configFile);
+    const state = this.getState();
+    this.emit('updated', state);
+    return state;
+  }
+
+  clearEvents() {
+    this.events = [];
+    this._pendingCiEventByWorker.clear();
+    const state = this.getState();
+    this.emit('updated', state);
+    return state;
+  }
+
+  async checkGhAvailable() {
+    try {
+      await this.execImpl('gh', ['auth', 'status'], { timeout: 4000 });
+      this.ghAvailable = true;
+    } catch {
+      this.ghAvailable = false;
+    }
+    return this.ghAvailable;
+  }
+
+  start() {
+    if (this._gitTimer || this._ghTimer) return;
+    const gitMs = Number(process.env.KLI_GIT_POLL_MS || this.config.gitPollIntervalMs || 12_000);
+    const ghMs = Number(process.env.KLI_GH_POLL_MS || this.config.ghPollIntervalMs || 45_000);
+
+    setTimeout(() => {
+      this.pollGitOnce()
+        .then(() => this.pollGitHubOnce())
+        .catch(() => {});
+    }, 2500);
+
+    if (Number.isFinite(gitMs) && gitMs > 0) {
+      this._gitTimer = setInterval(() => {
+        this.pollGitOnce().catch(() => {});
+      }, gitMs);
+      this._gitTimer.unref?.();
+    }
+
+    if (Number.isFinite(ghMs) && ghMs > 0) {
+      this._ghTimer = setInterval(() => {
+        this.pollGitHubOnce().catch(() => {});
+      }, ghMs);
+      this._ghTimer.unref?.();
+    }
+  }
+
+  stop() {
+    if (this._gitTimer) {
+      clearInterval(this._gitTimer);
+      this._gitTimer = null;
+    }
+    if (this._ghTimer) {
+      clearInterval(this._ghTimer);
+      this._ghTimer = null;
+    }
+  }
+
+  _isWorkerBusy(tmuxName) {
+    const snap = this.usageTrackerImpl?.getSnapshot?.();
+    return snap?.sessions?.[tmuxName]?.status === 'green';
+  }
+
+  async _deliverCiEventToWorker(event, { force = false } = {}) {
+    const busy = this._isWorkerBusy(event.tmuxName);
+    if (!force && this.config.onlyWhenIdle && busy) {
+      event.status = 'queued_busy';
+      this._pendingCiEventByWorker.set(event.tmuxName, event);
+      return false;
+    }
+
+    const prompt = formatCiHookPrompt(event);
+    try {
+      await this.sendKeysImpl(event.tmuxName, prompt, true, { preferAgy: true });
+      event.notified = true;
+      event.notifiedAt = Date.now();
+      event.status = 'notified';
+      this._pendingCiEventByWorker.delete(event.tmuxName);
+      return true;
+    } catch (err) {
+      event.status = 'notify_failed';
+      event.error = err instanceof Error ? err.message : String(err);
+      return false;
+    }
+  }
+
+  async notifyEvent(eventId) {
+    const event = this.events.find((e) => e.id === eventId);
+    if (!event) throw new Error('CI event not found');
+    const ok = await this._deliverCiEventToWorker(event, { force: true });
+    this.emit('updated', this.getState());
+    return { ok, event, state: this.getState() };
+  }
+
+  async _flushQueuedCiEvents(liveSet) {
+    for (const [tmuxName, event] of this._pendingCiEventByWorker.entries()) {
+      if (!liveSet.has(tmuxName)) {
+        this._pendingCiEventByWorker.delete(tmuxName);
+        continue;
+      }
+      if (!this._isWorkerBusy(tmuxName)) {
+        const delivered = await this._deliverCiEventToWorker(event, { force: false });
+        if (delivered) {
+          this.emit('ci-event', { event, state: this.getState() });
+          this.emit('updated', this.getState());
+        }
+      }
+    }
+  }
+
+  async _evaluateCiTransition(sess, gitInfo, ghInfo) {
+    if (!this.config.enabled || !ghInfo) return;
+    if ((sess.kind || 'agy') !== 'agy' || sess.suspended) return;
+
+    const ciState = ghInfo.ciState || 'none';
+    const headSha = ghInfo.pr?.headSha || ghInfo.latestRun?.headSha || gitInfo.headSha || '';
+    const refKey = `${ghInfo.repoSlug}:${gitInfo.branch}`;
+    const prev = this._lastCiByWorker.get(sess.tmuxName);
+
+    this._lastCiByWorker.set(sess.tmuxName, {
+      refKey,
+      headSha,
+      ciState,
+    });
+
+    // Establish initial baseline silently so booting KLI doesn't spam workers with old CI runs
+    if (!prev) return;
+
+    // Ignore unchanged state on the same commit
+    if (prev.refKey === refKey && prev.headSha === headSha && prev.ciState === ciState) {
+      return;
+    }
+
+    const transitionedToFail =
+      ciState === 'failing' &&
+      (prev.ciState !== 'failing' || prev.headSha !== headSha);
+    const transitionedToPass =
+      ciState === 'passing' &&
+      (prev.ciState === 'pending' ||
+        prev.ciState === 'failing' ||
+        (prev.headSha && headSha && prev.headSha !== headSha));
+
+    if (!transitionedToFail && !transitionedToPass) return;
+
+    const shouldNotify =
+      (transitionedToFail && this.config.notifyOnCiFail) ||
+      (transitionedToPass && this.config.notifyOnCiPass);
+
+    const event = {
+      id: crypto.randomBytes(4).toString('hex'),
+      ts: Date.now(),
+      tmuxName: sess.tmuxName,
+      workerLabel: sess.label || sess.tmuxName,
+      projectId: sess.projectId || null,
+      repoSlug: ghInfo.repoSlug,
+      branch: gitInfo.branch,
+      headSha: headSha || null,
+      prNumber: ghInfo.pr?.number || null,
+      prTitle: ghInfo.pr?.title || null,
+      prUrl: ghInfo.pr?.url || ghInfo.latestRun?.url || null,
+      ciState,
+      previousCiState: prev.ciState,
+      totalChecks: ghInfo.totalChecks || 0,
+      passingCount: ghInfo.passingCount || 0,
+      failingCount: ghInfo.failingCount || 0,
+      failedChecks: ghInfo.failedChecks || [],
+      notified: false,
+      notifiedAt: null,
+      status: shouldNotify ? 'pending' : 'hook_disabled',
+    };
+
+    this.events.unshift(event);
+    if (this.events.length > 40) this.events.length = 40;
+
+    if (shouldNotify) {
+      await this._deliverCiEventToWorker(event, { force: false });
+    }
+
+    this.emit('ci-event', { event, state: this.getState() });
+  }
+
+  async pollGitOnce() {
+    if (this._gitPolling) return this.getState();
+    this._gitPolling = true;
+    try {
+      const sessions = await this.listSessionsImpl();
+      const workerSessions = sessions.filter((s) => (s.kind || 'agy') !== 'server');
+      const liveSet = new Set(workerSessions.map((s) => s.tmuxName));
+
+      // Prune stale workers
+      for (const key of Object.keys(this.workers)) {
+        if (!liveSet.has(key)) {
+          delete this.workers[key];
+          this._lastCiByWorker.delete(key);
+          this._pendingCiEventByWorker.delete(key);
+        }
+      }
+
+      // Deduplicate git calls by directory
+      const gitByCwd = new Map();
+      const uniqueCwds = new Set();
+      for (const sess of workerSessions) {
+        const cwd = sess.currentPath || sess.projectPath;
+        if (cwd) uniqueCwds.add(cwd);
+      }
+
+      await Promise.all(
+        Array.from(uniqueCwds).map(async (cwd) => {
+          const info = await inspectLocalGitStatus(cwd, this.execImpl);
+          if (info) gitByCwd.set(cwd, info);
+        })
+      );
+
+      for (const sess of workerSessions) {
+        const cwd = sess.currentPath || sess.projectPath;
+        const git = cwd ? gitByCwd.get(cwd) || null : null;
+        const cacheKey = git?.repoSlug && git?.branch ? `${git.repoSlug}:${git.branch}` : null;
+        const gh = cacheKey ? this._ghCache.get(cacheKey) || null : null;
+
+        this.workers[sess.tmuxName] = {
+          tmuxName: sess.tmuxName,
+          label: sess.label,
+          projectId: sess.projectId || null,
+          cwd: cwd || null,
+          git,
+          github: gh,
+        };
+      }
+
+      this.lastGitPollAt = Date.now();
+      await this._flushQueuedCiEvents(liveSet);
+      this.emit('updated', this.getState());
+      return this.getState();
+    } finally {
+      this._gitPolling = false;
+    }
+  }
+
+  async pollGitHubOnce({ forceRefresh = false } = {}) {
+    if (this._ghPolling) return this.getState();
+    if (!this.config.enabled && !forceRefresh) return this.getState();
+    this._ghPolling = true;
+    try {
+      if (this.ghAvailable === null || forceRefresh) {
+        await this.checkGhAvailable();
+      }
+      if (!this.ghAvailable) {
+        return this.getState();
+      }
+
+      if (Object.keys(this.workers).length === 0) {
+        await this.pollGitOnce();
+      }
+
+      const sessions = await this.listSessionsImpl();
+      const sessionByName = new Map(sessions.map((s) => [s.tmuxName, s]));
+
+      // Deduplicate GitHub queries by (repoSlug, branch)
+      const targets = new Map();
+      for (const worker of Object.values(this.workers)) {
+        const g = worker.git;
+        if (g?.isGit && g.repoSlug && g.branch && !g.detached) {
+          const key = `${g.repoSlug}:${g.branch}`;
+          if (!targets.has(key)) {
+            targets.set(key, { repoSlug: g.repoSlug, branch: g.branch });
+          }
+        }
+      }
+
+      await Promise.all(
+        Array.from(targets.entries()).map(async ([key, { repoSlug, branch }]) => {
+          const info = await fetchGitHubBranchInfo(repoSlug, branch, this.execImpl);
+          if (info) {
+            this._ghCache.set(key, info);
+          }
+        })
+      );
+
+      for (const [tmuxName, worker] of Object.entries(this.workers)) {
+        const g = worker.git;
+        const key = g?.repoSlug && g?.branch ? `${g.repoSlug}:${g.branch}` : null;
+        const gh = key ? this._ghCache.get(key) || null : null;
+        worker.github = gh;
+
+        const sess = sessionByName.get(tmuxName);
+        if (sess && g && gh) {
+          await this._evaluateCiTransition(sess, g, gh);
+        }
+      }
+
+      this.lastGhPollAt = Date.now();
+      this.emit('updated', this.getState());
+      return this.getState();
+    } finally {
+      this._ghPolling = false;
+    }
+  }
+
+  async refreshNow() {
+    await this.pollGitOnce();
+    await this.pollGitHubOnce({ forceRefresh: true });
+    return this.getState();
+  }
+}
+
+export const githubMonitor = new GitHubMonitor();

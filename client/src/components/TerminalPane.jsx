@@ -80,6 +80,7 @@ export default function TerminalPane({
   usage,
   ptyBackend,
   attentionSessions = {},
+  githubWorkers = {},
   onPtyBackendChange,
   onSelectSession,
   onKillSession,
@@ -1063,6 +1064,7 @@ export default function TerminalPane({
         project={activeProject}
         usage={usage}
         ptyBackend={ptyBackend}
+        workerGitHub={activeSession ? githubWorkers[activeSession.tmuxName] || null : null}
       />
     </main>
   );

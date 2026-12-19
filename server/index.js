@@ -79,6 +79,7 @@ import {
 import { usageTracker } from './usageTracker.js';
 import { devLogMonitor } from './devLogMonitor.js';
 import { agyUpdater } from './agyUpdater.js';
+import { githubMonitor } from './githubMonitor.js';
 
 const PORT = Number(process.env.PORT || 3001);
 if (!process.env.LANG) process.env.LANG = 'en_US.UTF-8';
@@ -395,6 +396,7 @@ async function scheduleSystemRestart({
   setTimeout(() => {
     try {
       agyUpdater.stop();
+      githubMonitor.stop();
       devLogMonitor.stop();
       server.close(() => process.exit(0));
     } catch {
@@ -852,6 +854,38 @@ app.delete('/api/dev-monitor/errors/:id', (req, res) => {
   res.json({ ok: true, state: devLogMonitor.dismissError(req.params.id) });
 });
 
+// GitHub & Worktree Status Monitor (per-worker git worktree status, PRs, CI fail/pass hooks)
+app.get('/api/github/status', (_req, res) => {
+  res.json(githubMonitor.getState());
+});
+
+app.patch('/api/github/config', (req, res) => {
+  const state = githubMonitor.updateConfig(req.body || {});
+  res.json({ ok: true, state });
+});
+
+app.post('/api/github/refresh', async (_req, res) => {
+  try {
+    const state = await githubMonitor.refreshNow();
+    res.json({ ok: true, state });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/events/:id/notify', async (req, res) => {
+  try {
+    const result = await githubMonitor.notifyEvent(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/github/events', (_req, res) => {
+  res.json({ ok: true, state: githubMonitor.clearEvents() });
+});
+
 // Shared Tasks & Plans Board
 app.get('/api/tasks', (req, res) => {
   try {
@@ -1003,6 +1037,18 @@ agyUpdater.on('updated', (state) => {
   broadcastEvent({ type: 'agy-updater-updated', state });
 });
 
+githubMonitor.on('updated', (state) => {
+  broadcastEvent({ type: 'github-status-updated', state });
+});
+
+githubMonitor.on('ci-event', (payload) => {
+  broadcastEvent({
+    type: 'github-ci-event',
+    event: payload.event,
+    state: payload.state,
+  });
+});
+
 usageTracker.on('autocompact-trigger', async ({ tmuxName, contextPct, thresholdPct }) => {
   try {
     await sendCompactCommand(tmuxName);
@@ -1044,6 +1090,7 @@ wss.on('connection', async (ws, _request, url) => {
     eventClients.add(ws);
     ws.send(JSON.stringify({ type: 'usage', snapshot: usageTracker.getSnapshot() }));
     ws.send(JSON.stringify({ type: 'dev-monitor-updated', state: devLogMonitor.getState() }));
+    ws.send(JSON.stringify({ type: 'github-status-updated', state: githubMonitor.getState() }));
     ws.on('close', () => eventClients.delete(ws));
     return;
   }
@@ -1280,4 +1327,5 @@ server.listen(PORT, () => {
 
   devLogMonitor.start();
   agyUpdater.start();
+  githubMonitor.start();
 });

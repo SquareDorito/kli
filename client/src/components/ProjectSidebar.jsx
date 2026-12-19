@@ -28,6 +28,7 @@ export default function ProjectSidebar({
   onChangePreferredBackend,
   attentionSessions = {},
   portsBySession = {},
+  githubWorkers = {},
   onSelectProject,
   onSelectSession,
   onOpenNewSession,
@@ -307,6 +308,26 @@ export default function ProjectSidebar({
                     const isActive = sess.tmuxName === activeSessionName;
                     const workerStatus = getWorkerStatus(sess);
                     const ports = portsBySession[sess.tmuxName] || [];
+                    const ghWorker = githubWorkers[sess.tmuxName] || null;
+                    const wGit = ghWorker?.git?.isGit ? ghWorker.git : null;
+                    const wGh = ghWorker?.github || null;
+                    const showGitMeta = Boolean(
+                      wGit &&
+                        (wGit.isWorktree ||
+                          wGit.dirtyCount > 0 ||
+                          wGit.ahead > 0 ||
+                          wGit.behind > 0 ||
+                          (project.branch && wGit.branch !== project.branch))
+                    );
+                    const showPrMeta = Boolean(wGh && (wGh.pr || (wGh.ciState && wGh.ciState !== 'none')));
+                    const ciIcon =
+                      wGh?.ciState === 'passing'
+                        ? '✓'
+                        : wGh?.ciState === 'failing'
+                          ? '✕'
+                          : wGh?.ciState === 'pending'
+                            ? '◷'
+                            : '';
                     // Prefix worker name with project alias (or project name)
                     let workerSuffix = sess.label;
                     if (workerSuffix.startsWith(`${project.name} `)) {
@@ -438,8 +459,55 @@ export default function ProjectSidebar({
                             <X size={10} />
                           </button>
                         </div>
-                        {ports.length > 0 && (
+                        {(ports.length > 0 || showGitMeta || showPrMeta) && (
                           <div className="session-ports-row">
+                            {showGitMeta && (
+                              <span
+                                className={`git-pill ${wGit.isWorktree ? 'worktree' : ''} ${
+                                  wGit.dirtyCount > 0 ? 'dirty' : ''
+                                }`}
+                                title={`${wGit.isWorktree ? 'Worktree' : 'Branch'}: ${wGit.branch}${
+                                  wGit.dirtyCount > 0
+                                    ? ` · ${wGit.dirtyCount} dirty (${wGit.stagedCount} staged, ${wGit.unstagedCount} unstaged, ${wGit.untrackedCount} untracked)`
+                                    : ' · clean'
+                                }${wGit.ahead ? ` · +${wGit.ahead} ahead` : ''}${
+                                  wGit.behind ? ` · -${wGit.behind} behind` : ''
+                                }${wGit.compareRef ? ` vs ${wGit.compareRef}` : ''}`}
+                              >
+                                <GitBranch size={9} />
+                                <span className="git-pill-branch">{wGit.branch}</span>
+                                {wGit.dirtyCount > 0 && (
+                                  <span className="git-pill-dirty">•{wGit.dirtyCount}</span>
+                                )}
+                                {wGit.ahead > 0 && (
+                                  <span className="git-pill-ahead">+{wGit.ahead}</span>
+                                )}
+                                {wGit.behind > 0 && (
+                                  <span className="git-pill-behind">-{wGit.behind}</span>
+                                )}
+                              </span>
+                            )}
+                            {showPrMeta && (
+                              <a
+                                href={wGh.pr?.url || wGh.latestRun?.url || '#'}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`pr-pill ci-${wGh.ciState || 'none'}`}
+                                title={
+                                  wGh.pr
+                                    ? `PR #${wGh.pr.number}: ${wGh.pr.title} · CI: ${wGh.ciState} (${wGh.passingCount}/${wGh.totalChecks})`
+                                    : `CI ${wGh.ciState}: ${wGh.latestRun?.name || 'GitHub Actions'}`
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!wGh.pr?.url && !wGh.latestRun?.url) e.preventDefault();
+                                }}
+                              >
+                                {wGh.pr ? `#${wGh.pr.number}` : 'CI'}
+                                {wGh.pr?.isDraft ? ' draft' : ''}
+                                {ciIcon ? ` ${ciIcon}` : ''}
+                              </a>
+                            )}
                             {ports.map((p) => (
                               <a
                                 key={p.port}

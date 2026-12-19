@@ -1232,6 +1232,226 @@ button.tracker-card:hover {
   background: rgba(95, 215, 135, 0.24);
 }
 
+/* Worker Git Worktree & GitHub PR/CI Badges */
+.git-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--accent-sky);
+  background: rgba(100, 181, 246, 0.11);
+  border: 1px solid rgba(100, 181, 246, 0.28);
+  border-radius: 4px;
+  padding: 0 5px;
+  max-width: 148px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.git-pill.worktree {
+  color: var(--accent-amber);
+  background: rgba(245, 183, 73, 0.12);
+  border-color: rgba(245, 183, 73, 0.34);
+}
+.git-pill-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.git-pill-dirty {
+  color: var(--accent-amber);
+  font-weight: 600;
+}
+.git-pill-ahead {
+  color: var(--accent-sage);
+  font-weight: 600;
+}
+.git-pill-behind {
+  color: var(--accent-coral);
+  font-weight: 600;
+}
+
+.pr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  border-radius: 4px;
+  padding: 0 5px;
+  text-decoration: none;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+}
+.pr-pill.ci-passing {
+  color: var(--accent-sage);
+  background: rgba(95, 215, 135, 0.12);
+  border-color: rgba(95, 215, 135, 0.36);
+}
+.pr-pill.ci-failing {
+  color: var(--accent-coral);
+  background: rgba(255, 107, 107, 0.14);
+  border-color: rgba(255, 107, 107, 0.42);
+}
+.pr-pill.ci-pending {
+  color: var(--accent-amber);
+  background: rgba(245, 183, 73, 0.13);
+  border-color: rgba(245, 183, 73, 0.38);
+}
+.pr-pill:hover {
+  filter: brightness(1.12);
+}
+
+/* Git & GitHub Drawer Cards */
+.gh-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+.gh-card-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gh-card-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.gh-sha {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.gh-ab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.gh-muted {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+.gh-pr-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.gh-pr-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-decoration: none;
+  word-break: break-word;
+}
+.gh-pr-link:hover {
+  color: var(--accent-primary);
+}
+.gh-pr-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.gh-tag {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.gh-checks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.gh-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.gh-check-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.gh-check-link {
+  color: var(--text-muted);
+  display: inline-flex;
+}
+.gh-check-link:hover {
+  color: var(--accent-primary);
+}
+.gh-hook-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+.gh-events-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.gh-event-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+.gh-event-body {
+  flex: 1;
+  min-width: 0;
+}
+.gh-event-title {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gh-event-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.gh-worker-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gh-worker-btn:hover {
+  text-decoration: underline;
+}
+
 /* Active icon button state */
 .icon-btn.active,
 .mini-icon-btn.active {
