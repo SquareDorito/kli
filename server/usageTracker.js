@@ -364,6 +364,25 @@ class UsageTracker extends EventEmitter {
    * Parses live agy CLI output & /usage tables to automatically deduce
    * context window %, 5-hour quota %, and daily/weekly quota %.
    */
+  ingestCodexStatus(tmuxName, rawChunk) {
+    const clean = stripAnsi(rawChunk);
+    const rolling = ((this._recentBuffers.get(tmuxName) || '') + clean).slice(-5000);
+    this._recentBuffers.set(tmuxName, rolling);
+    const sess = this._ensureSession(tmuxName);
+    const read = (pattern) => {
+      const matches = [...rolling.matchAll(pattern)];
+      const value = matches.length ? Number(matches[matches.length - 1][1]) : null;
+      return value !== null && value >= 0 && value <= 100 ? 100 - value : null;
+    };
+    const context = read(/context\s+window[^\n]{0,100}?(\d{1,3})%\s+left/gi);
+    const fiveHour = read(/5h\s+limit[^\n]{0,100}?(\d{1,3})%\s+left/gi);
+    const weekly = read(/weekly\s+limit[^\n]{0,100}?(\d{1,3})%\s+left/gi);
+    if (context === null && fiveHour === null && weekly === null) return;
+    sess.codexUsage = { ...sess.codexUsage, ...(context === null ? {} : { context }), ...(fiveHour === null ? {} : { fiveHour }), ...(weekly === null ? {} : { weekly }), updatedAt: Date.now() };
+    this._scheduleSave();
+    this._emitUpdateThrottled(tmuxName);
+  }
+
   ingestTerminalChunk(tmuxName, rawChunk, direction = 'output', options = {}) {
     if (!tmuxName || !rawChunk) return;
     const isAttachBurst = Boolean(options?.ignoreAttachBurst);

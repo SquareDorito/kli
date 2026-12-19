@@ -621,8 +621,13 @@ app.post('/api/sessions/:tmuxName/keys', async (req, res) => {
 
 app.post('/api/sessions/:tmuxName/sync-usage', async (req, res) => {
   try {
-    await sendKeysToSession(req.params.tmuxName, '/usage', true, { preferAgy: true });
-    res.json({ ok: true });
+    const session = (await listTmuxSessions()).find((s) => s.tmuxName === req.params.tmuxName);
+    if (!session || session.suspended || !['agy', 'codex'].includes(session.kind || 'agy')) throw new Error('Select a running agent worker');
+    const status = usageTracker.getSnapshot().sessions?.[session.tmuxName]?.status;
+    if (status === 'green' || status === 'red') throw new Error('Wait until the worker is idle before syncing usage');
+    const command = session.kind === 'codex' ? '/status' : '/usage';
+    await sendKeysToSession(session.tmuxName, command, true, { preferAgy: session.kind !== 'codex' });
+    res.json({ ok: true, command });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1119,6 +1124,8 @@ wss.on('connection', async (ws, _request, url) => {
     return;
   }
 
+  const attachedSession = (await listTmuxSessions()).find((s) => s.tmuxName === tmuxName);
+  const isCodex = attachedSession?.kind === 'codex';
   const attachedAt = Date.now();
   let lastResizeAt = 0;
   const isRepaintBurst = () => {
@@ -1147,7 +1154,8 @@ wss.on('connection', async (ws, _request, url) => {
   const hasSeparateUsageStream = typeof ptyProc.onUsageChunk === 'function';
   if (hasSeparateUsageStream) {
     ptyProc.onUsageChunk((deltaText) => {
-      usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
+      if (isCodex) usageTracker.ingestCodexStatus(tmuxName, deltaText);
+      else usageTracker.ingestTerminalChunk(tmuxName, deltaText, 'output', {
         ignoreAttachBurst: isRepaintBurst(),
       });
     });
@@ -1155,7 +1163,8 @@ wss.on('connection', async (ws, _request, url) => {
 
   ptyProc.onData((data) => {
     if (!hasSeparateUsageStream) {
-      usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
+      if (isCodex) usageTracker.ingestCodexStatus(tmuxName, data);
+      else usageTracker.ingestTerminalChunk(tmuxName, data, 'output', {
         ignoreAttachBurst: isRepaintBurst(),
       });
     }
@@ -1179,7 +1188,7 @@ wss.on('connection', async (ws, _request, url) => {
     try {
       const msg = JSON.parse(raw.toString('utf-8'));
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        usageTracker.ingestTerminalChunk(tmuxName, msg.data, 'input');
+        if (!isCodex) usageTracker.ingestTerminalChunk(tmuxName, msg.data, 'input');
         ptyProc.write(msg.data);
       } else if (msg.type === 'resize') {
         lastResizeAt = Date.now();

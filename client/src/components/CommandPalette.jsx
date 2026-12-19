@@ -122,8 +122,8 @@ export default function CommandPalette({
       {
         id: 'act-sync-usage',
         group: 'Slash Commands',
-        title: 'Sync /usage from active worker',
-        hint: 'Calibrate 5h & daily rings',
+        title: 'Sync usage from active worker',
+        hint: 'Use /usage or /status',
         icon: RefreshCw,
         run: () => onSyncUsage(),
       },

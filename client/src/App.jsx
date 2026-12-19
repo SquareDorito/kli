@@ -814,10 +814,9 @@ export default function App() {
 
   const handleSyncUsage = async () => {
     if (!activeSession) return;
-    await fetch(`/api/sessions/${encodeURIComponent(activeSession.tmuxName)}/sync-usage`, {
-      method: 'POST',
-    });
-    showToast('Sent /usage to sync quota rings');
+    const res = await fetch(`/api/sessions/${encodeURIComponent(activeSession.tmuxName)}/sync-usage`, { method: 'POST' });
+    const result = await res.json();
+    showToast(res.ok ? `Sent ${result.command} to sync usage` : result.error || 'Could not sync usage');
   };
 
   const handleRenameSession = async (tmuxName, label) => {
