@@ -280,6 +280,16 @@ async function buildLaunchSpec({
     };
   }
 
+  if (kind === 'codex') {
+    const args = ['codex', '--yolo', '--dangerously-bypass-hook-trust'];
+    if (model && model !== 'default') args.push('--model', model);
+    if (continueLast) args.push('resume', '--last');
+    if (initialPrompt && initialPrompt.trim()) args.push(initialPrompt.trim());
+    const line = args.map(shellQuote).join(' ');
+    const script = `${envExports}${line}; echo ""; echo "[codex exited — press Enter for shell or run codex again]"; exec ${userShell}`;
+    return { launchScript: script, tmuxCommand: `${userShell} -lc ${shellQuote(script)}` };
+  }
+
   const envInfo = await checkEnvironment();
   const agyBin = envInfo.agy || 'agy';
   const args = [agyBin];

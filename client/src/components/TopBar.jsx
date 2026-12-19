@@ -34,6 +34,7 @@ function formatReset(ms) {
 export default function TopBar({
   usage,
   activeSession,
+  githubWorker,
   theme,
   showGitDiff,
   showUsageHistory,
@@ -118,6 +119,13 @@ export default function TopBar({
         </div>
       </div>
 
+      {githubWorker?.git?.isGit && (
+        <div className="worker-git-info" title="Selected worker Git status">
+          <GitBranch size={13} />
+          <span>{githubWorker.git.branch}{githubWorker.git.dirtyCount ? ` · ${githubWorker.git.dirtyCount} changed` : ''}</span>
+          {githubWorker.github?.pr?.url && <a href={githubWorker.github.pr.url} target="_blank" rel="noreferrer">PR #{githubWorker.github.pr.number} · {githubWorker.github.ciState || 'unknown'}</a>}
+        </div>
+      )}
       <div className="topbar-trackers">
         <CircularTracker
           label="Context"

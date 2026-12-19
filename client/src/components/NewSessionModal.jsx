@@ -153,6 +153,7 @@ export default function NewSessionModal({
               <label>Session Type</label>
               <select value={kind} onChange={(e) => setKind(e.target.value)}>
                 <option value="agy">agy CLI</option>
+                <option value="codex">Codex CLI</option>
                 <option value="shell">Interactive Shell (zsh)</option>
               </select>
             </div>
@@ -231,6 +232,14 @@ export default function NewSessionModal({
                   <span>Enable --sandbox</span>
                 </label>
               </div>
+            </>
+          )}
+
+          {kind === 'codex' && (
+            <>
+              <div className="field"><label>Model Override (optional)</label><input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Codex default" /></div>
+              <div className="field"><label>Initial Prompt (optional)</label><input value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} /></div>
+              <label className="checkbox-row"><input type="checkbox" checked={continueLast} onChange={(e) => setContinueLast(e.target.checked)} /> Resume last Codex session</label>
             </>
           )}
 

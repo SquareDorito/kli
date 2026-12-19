@@ -2752,3 +2752,7 @@ button.tracker-card:hover {
 .spin-icon {
   animation: kliSpin 0.9s linear infinite;
 }
+
+.worker-git-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; }
+.worker-git-info span { overflow: hidden; text-overflow: ellipsis; }
+.worker-git-info a { color: var(--accent-primary); }
