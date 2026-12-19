@@ -242,6 +242,41 @@ export function formatCiHookPrompt(event) {
   return `[GitHub CI Passed on ${refLabel}]: ${checkNote}!${prLink} Your latest push is green and ready for review/merge.`;
 }
 
+function resolveCandidateGitDirs(sess) {
+  const candidates = [];
+  const add = (p) => {
+    if (p && typeof p === 'string' && !candidates.includes(p)) {
+      candidates.push(p);
+    }
+  };
+  add(sess.currentPath);
+  add(sess.projectPath);
+  if (Array.isArray(sess.panes)) {
+    for (const pane of sess.panes) {
+      add(pane?.currentPath);
+    }
+  }
+  return candidates;
+}
+
+function findSingleNestedGitRepo(dir) {
+  try {
+    if (!dir || !fs.existsSync(dir)) return null;
+    if (fs.existsSync(path.join(dir, '.git'))) return dir;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const child = path.join(dir, entry.name);
+      if (fs.existsSync(path.join(child, '.git'))) {
+        return child;
+      }
+    }
+  } catch {
+    // ignore unreadable directory
+  }
+  return null;
+}
+
 async function inspectLocalGitStatus(cwd, execImpl = execFileAsync) {
   if (!cwd || !fs.existsSync(cwd)) return null;
 
@@ -310,6 +345,21 @@ async function inspectLocalGitStatus(cwd, execImpl = execFileAsync) {
       // no origin remote
     }
 
+    let upstreamRepoSlug = null;
+    try {
+      const { stdout: upstreamOut } = await execImpl(
+        'git',
+        ['-C', cwd, 'remote', 'get-url', 'upstream'],
+        { timeout: 2000 }
+      );
+      const slug = parseGitHubRepoSlug(upstreamOut);
+      if (slug && slug !== repoSlug) {
+        upstreamRepoSlug = slug;
+      }
+    } catch {
+      // no upstream remote
+    }
+
     return {
       isGit: true,
       cwd,
@@ -327,6 +377,7 @@ async function inspectLocalGitStatus(cwd, execImpl = execFileAsync) {
       untrackedCount: parsed.untrackedCount,
       conflictedCount: parsed.conflictedCount,
       repoSlug,
+      upstreamRepoSlug,
       updatedAt: Date.now(),
     };
   } catch {
@@ -338,91 +389,103 @@ async function inspectLocalGitStatus(cwd, execImpl = execFileAsync) {
   }
 }
 
-async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync) {
-  if (!repoSlug || !branch || branch.startsWith('detached@')) return null;
+async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync, upstreamRepoSlug = null) {
+  if (!branch || branch.startsWith('detached@')) return null;
 
+  const repoOrder = [repoSlug, upstreamRepoSlug].filter(Boolean);
+  if (repoOrder.length === 0) return null;
+
+  let resolvedRepo = repoOrder[0];
   let pr = null;
   let latestRun = null;
   let ciSummary = summarizeChecks([], null);
 
-  // 1. Check for an open PR matching this branch
-  try {
-    const { stdout } = await execImpl(
-      'gh',
-      [
-        'pr',
-        'list',
-        '--repo',
-        repoSlug,
-        '--head',
-        branch,
-        '--state',
-        'open',
-        '--limit',
-        '1',
-        '--json',
-        'number,title,url,state,isDraft,mergeable,reviewDecision,headRefOid,statusCheckRollup',
-      ],
-      { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }
-    );
-    const list = JSON.parse(stdout || '[]');
-    if (Array.isArray(list) && list.length > 0) {
-      const item = list[0];
-      pr = {
-        number: item.number,
-        title: item.title || '',
-        url: item.url || '',
-        state: item.state || 'OPEN',
-        isDraft: Boolean(item.isDraft),
-        mergeable: item.mergeable || null,
-        reviewDecision: item.reviewDecision || null,
-        headSha: item.headRefOid ? String(item.headRefOid).slice(0, 7) : null,
-      };
-      ciSummary = summarizeChecks(item.statusCheckRollup || [], null);
-    }
-  } catch {
-    // ignore gh pr list failures (e.g. offline/unauthenticated)
-  }
-
-  // 2. If no PR checks were found, inspect latest Actions workflow run on this branch
-  if (ciSummary.ciState === 'none') {
+  // 1. Check for an open PR matching this branch on origin (and upstream if this is a fork)
+  for (const targetRepo of repoOrder) {
     try {
       const { stdout } = await execImpl(
         'gh',
         [
-          'run',
+          'pr',
           'list',
           '--repo',
-          repoSlug,
-          '--branch',
+          targetRepo,
+          '--head',
           branch,
+          '--state',
+          'open',
           '--limit',
           '1',
           '--json',
-          'databaseId,name,displayTitle,status,conclusion,url,headSha',
+          'number,title,url,state,isDraft,mergeable,reviewDecision,headRefOid,statusCheckRollup',
         ],
-        { timeout: 10_000, maxBuffer: 1024 * 1024 }
+        { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }
       );
-      const runs = JSON.parse(stdout || '[]');
-      if (Array.isArray(runs) && runs.length > 0) {
-        const r = runs[0];
-        latestRun = {
-          id: r.databaseId,
-          name: r.name || r.displayTitle || 'GitHub Actions',
-          status: r.status || null,
-          conclusion: r.conclusion || null,
-          url: r.url || null,
-          headSha: r.headSha ? String(r.headSha).slice(0, 7) : null,
+      const list = JSON.parse(stdout || '[]');
+      if (Array.isArray(list) && list.length > 0) {
+        const item = list[0];
+        resolvedRepo = targetRepo;
+        pr = {
+          number: item.number,
+          title: item.title || '',
+          url: item.url || '',
+          state: item.state || 'OPEN',
+          isDraft: Boolean(item.isDraft),
+          mergeable: item.mergeable || null,
+          reviewDecision: item.reviewDecision || null,
+          headSha: item.headRefOid ? String(item.headRefOid).slice(0, 7) : null,
         };
-        ciSummary = summarizeChecks([], latestRun);
+        ciSummary = summarizeChecks(item.statusCheckRollup || [], null);
+        break;
       }
     } catch {
-      // ignore repos without GitHub Actions
+      // ignore gh pr list failures (e.g. offline/unauthenticated)
+    }
+  }
+
+  // 2. If no PR checks were found, inspect latest Actions workflow run on this branch
+  if (ciSummary.ciState === 'none') {
+    for (const targetRepo of pr ? [resolvedRepo] : repoOrder) {
+      try {
+        const { stdout } = await execImpl(
+          'gh',
+          [
+            'run',
+            'list',
+            '--repo',
+            targetRepo,
+            '--branch',
+            branch,
+            '--limit',
+            '1',
+            '--json',
+            'databaseId,name,displayTitle,status,conclusion,url,headSha',
+          ],
+          { timeout: 10_000, maxBuffer: 1024 * 1024 }
+        );
+        const runs = JSON.parse(stdout || '[]');
+        if (Array.isArray(runs) && runs.length > 0) {
+          const r = runs[0];
+          resolvedRepo = targetRepo;
+          latestRun = {
+            id: r.databaseId,
+            name: r.name || r.displayTitle || 'GitHub Actions',
+            status: r.status || null,
+            conclusion: r.conclusion || null,
+            url: r.url || null,
+            headSha: r.headSha ? String(r.headSha).slice(0, 7) : null,
+          };
+          ciSummary = summarizeChecks([], latestRun);
+          break;
+        }
+      } catch {
+        // ignore repos without GitHub Actions
+      }
     }
   }
 
   return {
-    repoSlug,
+    repoSlug: resolvedRepo,
     branch,
     pr,
     latestRun,
@@ -678,12 +741,19 @@ export class GitHubMonitor extends EventEmitter {
         }
       }
 
-      // Deduplicate git calls by directory
+      // Deduplicate git calls across primary cwd, all tmux panes, and nested wrapper repos
       const gitByCwd = new Map();
       const uniqueCwds = new Set();
+      const resolvedCwdByWorker = new Map();
+
       for (const sess of workerSessions) {
-        const cwd = sess.currentPath || sess.projectPath;
-        if (cwd) uniqueCwds.add(cwd);
+        const candidates = resolveCandidateGitDirs(sess);
+        for (const c of candidates) {
+          uniqueCwds.add(c);
+          const nested = findSingleNestedGitRepo(c);
+          if (nested) uniqueCwds.add(nested);
+        }
+        resolvedCwdByWorker.set(sess.tmuxName, candidates);
       }
 
       await Promise.all(
@@ -694,16 +764,39 @@ export class GitHubMonitor extends EventEmitter {
       );
 
       for (const sess of workerSessions) {
-        const cwd = sess.currentPath || sess.projectPath;
-        const git = cwd ? gitByCwd.get(cwd) || null : null;
-        const cacheKey = git?.repoSlug && git?.branch ? `${git.repoSlug}:${git.branch}` : null;
+        const candidates = resolvedCwdByWorker.get(sess.tmuxName) || [];
+        let git = null;
+        let chosenCwd = sess.currentPath || sess.projectPath || null;
+
+        // Prefer the first candidate (currentPath -> projectPath -> other panes) that is a git repo
+        for (const c of candidates) {
+          const info = gitByCwd.get(c);
+          if (info?.isGit) {
+            git = info;
+            chosenCwd = c;
+            break;
+          }
+          const nested = findSingleNestedGitRepo(c);
+          if (nested && gitByCwd.get(nested)?.isGit) {
+            git = gitByCwd.get(nested);
+            chosenCwd = nested;
+            break;
+          }
+        }
+        if (!git && chosenCwd) {
+          git = gitByCwd.get(chosenCwd) || null;
+        }
+
+        const cacheKey = git?.repoSlug && git?.branch
+          ? `${git.repoSlug}|${git.upstreamRepoSlug || ''}:${git.branch}`
+          : null;
         const gh = cacheKey ? this._ghCache.get(cacheKey) || null : null;
 
         this.workers[sess.tmuxName] = {
           tmuxName: sess.tmuxName,
           label: sess.label,
           projectId: sess.projectId || null,
-          cwd: cwd || null,
+          cwd: chosenCwd,
           git,
           github: gh,
         };
@@ -737,30 +830,43 @@ export class GitHubMonitor extends EventEmitter {
       const sessions = await this.listSessionsImpl();
       const sessionByName = new Map(sessions.map((s) => [s.tmuxName, s]));
 
-      // Deduplicate GitHub queries by (repoSlug, branch)
+      // Deduplicate GitHub queries by (repoSlug, upstreamRepoSlug, branch)
       const targets = new Map();
       for (const worker of Object.values(this.workers)) {
         const g = worker.git;
-        if (g?.isGit && g.repoSlug && g.branch && !g.detached) {
-          const key = `${g.repoSlug}:${g.branch}`;
+        if (g?.isGit && (g.repoSlug || g.upstreamRepoSlug) && g.branch && !g.detached) {
+          const key = `${g.repoSlug}|${g.upstreamRepoSlug || ''}:${g.branch}`;
           if (!targets.has(key)) {
-            targets.set(key, { repoSlug: g.repoSlug, branch: g.branch });
+            targets.set(key, {
+              repoSlug: g.repoSlug,
+              upstreamRepoSlug: g.upstreamRepoSlug || null,
+              branch: g.branch,
+            });
           }
         }
       }
 
       await Promise.all(
-        Array.from(targets.entries()).map(async ([key, { repoSlug, branch }]) => {
-          const info = await fetchGitHubBranchInfo(repoSlug, branch, this.execImpl);
-          if (info) {
-            this._ghCache.set(key, info);
+        Array.from(targets.entries()).map(
+          async ([key, { repoSlug, upstreamRepoSlug, branch }]) => {
+            const info = await fetchGitHubBranchInfo(
+              repoSlug,
+              branch,
+              this.execImpl,
+              upstreamRepoSlug
+            );
+            if (info) {
+              this._ghCache.set(key, info);
+            }
           }
-        })
+        )
       );
 
       for (const [tmuxName, worker] of Object.entries(this.workers)) {
         const g = worker.git;
-        const key = g?.repoSlug && g?.branch ? `${g.repoSlug}:${g.branch}` : null;
+        const key = g?.repoSlug && g?.branch
+          ? `${g.repoSlug}|${g.upstreamRepoSlug || ''}:${g.branch}`
+          : null;
         const gh = key ? this._ghCache.get(key) || null : null;
         worker.github = gh;
 
