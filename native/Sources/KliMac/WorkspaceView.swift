@@ -4,10 +4,30 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var store: KliStore
+    @AppStorage("kli-theme") private var themeName: String = "dark"
+    @AppStorage("kli-term-font-size") private var fontSize: Double = 12
     @StateObject private var pool = GhosttySessionPool()
     @State private var tokenDraft: String = ""
     @State private var serverURLDraft: String = "http://127.0.0.1:3001"
-    @State private var fontSize: Float = 12.5
+
+    private var isDark: Bool { themeName != "light" }
+
+    // KLI surface colors matched to client/src/index.css
+    private var bgSidebar: Color {
+        isDark ? Color(red: 0.129, green: 0.129, blue: 0.129) : Color(red: 0.918, green: 0.941, blue: 0.957)
+    }
+    private var bgHeader: Color {
+        isDark ? Color(red: 0.129, green: 0.129, blue: 0.129) : Color(red: 0.929, green: 0.949, blue: 0.965)
+    }
+    private var bgTerminal: Color {
+        isDark ? Color(red: 0.149, green: 0.149, blue: 0.149) : Color.white
+    }
+    private var accentCyan: Color {
+        isDark ? Color(red: 0.0, green: 1.0, blue: 1.0) : Color(red: 0.0, green: 0.373, blue: 0.529)
+    }
+    private var borderSubtle: Color {
+        isDark ? Color(red: 0.20, green: 0.20, blue: 0.20) : Color(red: 0.827, green: 0.875, blue: 0.910)
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -16,6 +36,8 @@ struct WorkspaceView: View {
         } detail: {
             terminalStage
         }
+        .preferredColorScheme(isDark ? .dark : .light)
+        .tint(accentCyan)
         .onChange(of: store.activeSessionName) { _, _ in
             syncActiveSurface()
         }
@@ -24,7 +46,18 @@ struct WorkspaceView: View {
             pool.prune(liveSessionNames: liveNames)
             syncActiveSurface()
         }
+        .onChange(of: themeName) { _, nextTheme in
+            let dark = nextTheme != "light"
+            KliTerminalTheme.apply(dark: dark, fontSize: Float(fontSize))
+            store.setTheme(dark ? "dark" : "light")
+        }
+        .onChange(of: fontSize) { _, nextSize in
+            let clamped = Float(min(24, max(9, nextSize)))
+            KliTerminalTheme.apply(dark: isDark, fontSize: clamped)
+            pool.updateFontSize(clamped)
+        }
         .onAppear {
+            KliTerminalTheme.apply(dark: isDark, fontSize: Float(fontSize))
             syncActiveSurface()
         }
         .sheet(isPresented: $store.needsAuth) {
@@ -35,7 +68,7 @@ struct WorkspaceView: View {
     private func syncActiveSurface() {
         guard let active = store.activeSession, !active.isSuspended else { return }
         guard (active.backend ?? "tmux") == "tmux" else { return }
-        pool.activate(session: active, fontSize: fontSize)
+        pool.activate(session: active, fontSize: Float(fontSize))
     }
 
     private var sidebar: some View {
@@ -78,7 +111,17 @@ struct WorkspaceView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(bgSidebar)
         .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    themeName = isDark ? "light" : "dark"
+                } label: {
+                    Image(systemName: isDark ? "sun.max" : "moon")
+                }
+                .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
+            }
             ToolbarItem(placement: .automatic) {
                 Button {
                     Task { await store.refresh(reconcile: true) }
@@ -133,7 +176,7 @@ struct WorkspaceView: View {
         .contentShape(Rectangle())
         .listRowBackground(
             isActive
-                ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18))
+                ? RoundedRectangle(cornerRadius: 6).fill(accentCyan.opacity(isDark ? 0.16 : 0.12))
                 : nil
         )
         .onTapGesture {
@@ -166,14 +209,35 @@ struct WorkspaceView: View {
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                     Text(active.providerTag)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(providerColor(active.providerTag).opacity(0.16))
+                        .foregroundStyle(providerColor(active.providerTag))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
                     Spacer()
                     if let pct = store.usage?.sessions?[active.tmuxName]?.contextPct {
                         Text("ctx \(Int(pct.rounded()))%")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
+                    HStack(spacing: 2) {
+                        Button("A-") { fontSize = max(9, fontSize - 1) }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5, design: .monospaced))
+                        Text("\(Int(fontSize))px")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .onTapGesture { fontSize = 12 }
+                        Button("A+") { fontSize = min(24, fontSize + 1) }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5, design: .monospaced))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(borderSubtle.opacity(0.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+
                     Button {
                         pool.evict(active.tmuxName)
                         store.restartSession(active.tmuxName)
@@ -185,13 +249,15 @@ struct WorkspaceView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(bgHeader)
 
-                Divider()
+                Rectangle()
+                    .fill(borderSubtle)
+                    .frame(height: 1)
             }
 
             ZStack {
-                Color(red: 0.149, green: 0.149, blue: 0.149) // #262626
+                bgTerminal
 
                 ForEach(pool.entries) { entry in
                     let isVisible = entry.id == store.activeSessionName
@@ -202,7 +268,7 @@ struct WorkspaceView: View {
 
                 if store.activeSession == nil {
                     VStack(spacing: 8) {
-                        Text("KLI Native (libghostty M0 Spike)")
+                        Text("KLI Native (libghostty)")
                             .font(.headline)
                         Text(store.lastError ?? "Select a worker from the sidebar to attach via Metal.")
                             .font(.subheadline)
@@ -252,7 +318,7 @@ struct WorkspaceView: View {
         switch tag {
         case "codex": Color(red: 0.37, green: 0.84, blue: 0.53)
         case "sh": .secondary
-        default: Color(red: 0.0, green: 0.85, blue: 0.95)
+        default: accentCyan
         }
     }
 }

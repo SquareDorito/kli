@@ -147,6 +147,12 @@ public final class KliStore {
         }
     }
 
+    public func setTheme(_ theme: String) {
+        Task {
+            try? await api.setTheme(theme)
+        }
+    }
+
     private func startEventStream() {
         eventTask?.cancel()
         eventTask = Task { [weak self] in

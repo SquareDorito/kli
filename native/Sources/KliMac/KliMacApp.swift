@@ -14,7 +14,12 @@ struct KliMacApp: App {
             ?? ProcessInfo.processInfo.environment["KLI_AUTH_TOKEN"]
         let kliStore = KliStore(config: KliServerConfig(baseURL: savedURL, authToken: savedToken))
         _store = State(initialValue: kliStore)
-        KliTerminalTheme.configureGhostty(dark: true)
+        let savedTheme = UserDefaults.standard.string(forKey: "kli-theme") ?? "dark"
+        let savedFontSize = UserDefaults.standard.double(forKey: "kli-term-font-size")
+        KliTerminalTheme.apply(
+            dark: savedTheme != "light",
+            fontSize: savedFontSize >= 9 ? Float(savedFontSize) : 12
+        )
         kliStore.start()
         NSApplication.shared.setActivationPolicy(.regular)
     }

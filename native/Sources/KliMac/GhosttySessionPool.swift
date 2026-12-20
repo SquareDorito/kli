@@ -14,7 +14,7 @@ final class GhosttySessionPool: ObservableObject {
     private let maxWarmSurfaces = 3
     private let tmuxPath = KliTerminalTheme.resolveTmuxPath()
 
-    func activate(session: KliSession, fontSize: Float = 12.5) {
+    func activate(session: KliSession, fontSize: Float = 12) {
         let now = Date()
 
         if let idx = entries.firstIndex(where: { $0.id == session.tmuxName }) {
@@ -56,6 +56,14 @@ final class GhosttySessionPool: ObservableObject {
             if isActive {
                 entry.state.requestFocus()
             }
+        }
+    }
+
+    func updateFontSize(_ fontSize: Float) {
+        for entry in entries {
+            var next = entry.state.configuration
+            next.fontSize = fontSize
+            entry.state.configuration = next
         }
     }
 
