@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { parseCodexUsage } from './codexUsage.js';
+import { parseCodexUsage, parseCodexThreadIdFromPath } from './codexUsage.js';
 import { computeCodexCompactTokenLimit } from './tmuxManager.js';
 
 test('reads latest Codex context and quota values, ignoring partial output', () => {
@@ -33,4 +33,14 @@ test('computes Codex compaction token limit from percentage and context window',
   assert.equal(computeCodexCompactTokenLimit(80, 200000), 160000);
   assert.equal(computeCodexCompactTokenLimit(75, 258400), 193800);
   assert.equal(computeCodexCompactTokenLimit(80, null), 160000);
+});
+
+test('extracts Codex thread UUID from rollout jsonl path', () => {
+  assert.equal(
+    parseCodexThreadIdFromPath(
+      '/Users/knoh/.codex/sessions/2026/12/19/rollout-2026-12-19T09-50-48-01a28ec8-b5db-7771-bff1-c13f41faf869.jsonl'
+    ),
+    '01a28ec8-b5db-7771-bff1-c13f41faf869'
+  );
+  assert.equal(parseCodexThreadIdFromPath('/tmp/not-a-session.jsonl'), null);
 });

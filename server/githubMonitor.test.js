@@ -257,6 +257,7 @@ test('GitHubMonitor queues CI hooks natively via Tab for busy Codex workers and 
         },
       ],
       capturePaneImpl: async () => ({ output: codexPaneText }),
+      findCodexThreadIdImpl: async () => null,
       sendKeysImpl: async (tmuxName, text, pressEnter, opts) => {
         sent.push({ tmuxName, text, pressEnter, submitKey: opts?.submitKey });
       },
@@ -282,6 +283,92 @@ test('GitHubMonitor queues CI hooks natively via Tab for busy Codex workers and 
     assert.equal(sent.length, 2);
     assert.equal(sent[1].submitKey, 'Enter');
     assert.equal(monitor.events[0].status, 'notified');
+    assert.equal(monitor.events[0].deliveryMethod, 'tui_enter');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GitHubMonitor prefers `codex queue --thread --message --resume` when thread ID is available', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kli-gh-codex-queue-'));
+  const configFile = path.join(tmpDir, 'github-monitor.json');
+  try {
+    let currentPrRollup = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: '' }];
+    const queueCalls = [];
+    const sent = [];
+
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'codex' && args[0] === 'queue') {
+        queueCalls.push(args);
+        return { stdout: 'queued', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'auth') return { stdout: 'ok', stderr: '' };
+      if (cmd === 'git' && args.includes('--porcelain=v2')) {
+        return { stdout: '# branch.oid bbb2222\n# branch.head feat/q\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('--git-common-dir')) {
+        return { stdout: '.git\n.git\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('get-url') && args.includes('origin')) {
+        return { stdout: 'https://github.com/SquareDorito/kli.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'pr') {
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 12,
+              title: 'Queue PR',
+              url: 'https://github.com/SquareDorito/kli/pull/12',
+              state: 'OPEN',
+              headRefOid: 'bbb2222',
+              statusCheckRollup: currentPrRollup,
+            },
+          ]),
+          stderr: '',
+        };
+      }
+      throw new Error('no upstream');
+    };
+
+    const monitor = new GitHubMonitor({
+      configFile,
+      execImpl: fakeExec,
+      listSessionsImpl: async () => [
+        {
+          tmuxName: 'kli_codex_queue_test',
+          label: 'kli codex',
+          projectId: 'proj_kli',
+          projectPath: tmpDir,
+          currentPath: tmpDir,
+          kind: 'codex',
+          suspended: false,
+        },
+      ],
+      findCodexThreadIdImpl: async () => '01a28ec8-b5db-7771-bff1-c13f41faf869',
+      sendKeysImpl: async (tmuxName, text) => {
+        sent.push({ tmuxName, text });
+      },
+      usageTrackerImpl: { getSnapshot: () => ({ sessions: {} }) },
+    });
+
+    // Baseline
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 0);
+
+    // CI fails -> uses codex queue directly without touching the TUI prompt box
+    currentPrRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+    assert.equal(sent.length, 0);
+    assert.equal(queueCalls[0][0], 'queue');
+    assert.equal(queueCalls[0][1], '--thread');
+    assert.equal(queueCalls[0][2], '01a28ec8-b5db-7771-bff1-c13f41faf869');
+    assert.equal(queueCalls[0][3], '--message');
+    assert.match(queueCalls[0][4], /GitHub CI Failed on PR #12/);
+    assert.equal(queueCalls[0][5], '--resume');
+    assert.equal(monitor.events[0].status, 'queued_codex');
+    assert.equal(monitor.events[0].deliveryMethod, 'codex_queue');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

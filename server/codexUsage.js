@@ -3,6 +3,67 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
 
+export function parseCodexThreadIdFromPath(filename) {
+  const m = String(filename || '').match(
+    /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+  );
+  return m ? m[1] : null;
+}
+
+async function listCodexSessionRollouts(execImpl = run) {
+  const [panes, processes] = await Promise.all([
+    execImpl('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}']),
+    execImpl('ps', ['-A', '-o', 'pid=,ppid=,comm=']),
+  ]);
+  const parents = new Map();
+  const codex = [];
+  for (const line of processes.stdout.split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!m) continue;
+    parents.set(m[1], m[2]);
+    if (/(?:^|\/)codex$/.test(m[3])) codex.push(m[1]);
+  }
+  const paneMap = new Map(
+    panes.stdout
+      .trim()
+      .split('\n')
+      .map((line) => {
+        const [name, pid] = line.split('\t');
+        return [pid, name];
+      })
+  );
+  const results = [];
+  for (const pid of codex) {
+    let ancestor = pid;
+    const seen = new Set();
+    while (ancestor && !paneMap.has(ancestor) && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      ancestor = parents.get(ancestor);
+    }
+    const session = paneMap.get(ancestor);
+    if (!session?.startsWith('kli_')) continue;
+    try {
+      const files = await execImpl('lsof', ['-p', pid, '-Fn'], { maxBuffer: 1024 * 1024 });
+      const filename = files.stdout
+        .split('\n')
+        .find((line) => /^n.*\/sessions\/.*rollout-.*\.jsonl$/.test(line))
+        ?.slice(1);
+      if (!filename) continue;
+      results.push({ session, pid, filename, threadId: parseCodexThreadIdFromPath(filename) });
+    } catch {
+      /* Process may have exited. */
+    }
+  }
+  return results;
+}
+
+export async function findCodexThreadId(tmuxName, { execImpl = run } = {}) {
+  if (!tmuxName) return null;
+  const entries = await listCodexSessionRollouts(execImpl);
+  const match = entries.find((e) => e.session === tmuxName && e.threadId);
+  return match ? match.threadId : null;
+}
+
 export function parseCodexUsage(text) {
   for (const line of text.split('\n').reverse()) {
     try {
@@ -45,30 +106,10 @@ export function parseCodexUsage(text) {
 }
 
 export async function collectCodexUsage() {
-  const [panes, processes] = await Promise.all([
-    run('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}']),
-    run('ps', ['-A', '-o', 'pid=,ppid=,comm=']),
-  ]);
-  const parents = new Map();
-  const codex = [];
-  for (const line of processes.stdout.split('\n')) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
-    if (!m) continue;
-    parents.set(m[1], m[2]);
-    if (/(?:^|\/)codex$/.test(m[3])) codex.push(m[1]);
-  }
-  const paneMap = new Map(panes.stdout.trim().split('\n').map(line => { const [name, pid] = line.split('\t'); return [pid, name]; }));
+  const entries = await listCodexSessionRollouts();
   const result = {};
-  for (const pid of codex) {
-    let ancestor = pid;
-    const seen = new Set();
-    while (ancestor && !paneMap.has(ancestor) && !seen.has(ancestor)) { seen.add(ancestor); ancestor = parents.get(ancestor); }
-    const session = paneMap.get(ancestor);
-    if (!session?.startsWith('kli_')) continue;
+  for (const { session, filename } of entries) {
     try {
-      const files = await run('lsof', ['-p', pid, '-Fn'], { maxBuffer: 1024 * 1024 });
-      const filename = files.stdout.split('\n').find(line => /^n.*\/sessions\/.*rollout-.*\.jsonl$/.test(line))?.slice(1);
-      if (!filename) continue;
       const fd = fs.openSync(filename, 'r');
       let text;
       try { const size = fs.fstatSync(fd).size; const length = Math.min(size, 512 * 1024); const buffer = Buffer.alloc(length); fs.readSync(fd, buffer, 0, length, size - length); text = buffer.toString('utf8'); } finally { fs.closeSync(fd); }

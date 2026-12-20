@@ -386,7 +386,8 @@ export async function sendKeys(
   }
   if (finalSubmitKey) {
     if (keys && String(keys).length > 0) {
-      await new Promise((r) => setTimeout(r, 40));
+      const delayMs = String(keys).length > 100 ? 150 : 60;
+      await new Promise((r) => setTimeout(r, delayMs));
     }
     await execFileAsync('tmux', ['send-keys', '-t', target, finalSubmitKey], { timeout: 2000 });
   }

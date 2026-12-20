@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { captureSessionPane, listTmuxSessions, sendKeysToSession } from './tmuxManager.js';
+import { findCodexThreadId } from './codexUsage.js';
 import { usageTracker } from './usageTracker.js';
 
 const execFileAsync = promisify(execFile);
@@ -516,6 +517,7 @@ export class GitHubMonitor extends EventEmitter {
     this.listSessionsImpl = options.listSessionsImpl || listTmuxSessions;
     this.sendKeysImpl = options.sendKeysImpl || sendKeysToSession;
     this.capturePaneImpl = options.capturePaneImpl || captureSessionPane;
+    this.findCodexThreadIdImpl = options.findCodexThreadIdImpl || findCodexThreadId;
     this.usageTrackerImpl = options.usageTrackerImpl || usageTracker;
 
     this.config = loadConfig(this.configFile);
@@ -635,9 +637,29 @@ export class GitHubMonitor extends EventEmitter {
     const workerKind = this.workers[event.tmuxName]?.kind || event.workerKind || 'agy';
     const prompt = formatCiHookPrompt(event);
 
-    // Codex CLI supports native follow-up queueing via `Tab` while running a turn
-    // (whereas `Enter` steers mid-turn). Queue via `Tab` when busy, `Enter` when idle.
+    // Codex CLI provides `codex queue --thread <uuid> --message <text> --resume`
+    // to enqueue messages directly into the session's native queue without touching
+    // the TUI prompt box. Fall back to `Tab` (busy) / `Enter` (idle) if unavailable.
     if (workerKind === 'codex') {
+      try {
+        const threadId = await this.findCodexThreadIdImpl(event.tmuxName);
+        if (threadId) {
+          await this.execImpl(
+            'codex',
+            ['queue', '--thread', threadId, '--message', prompt, '--resume'],
+            { timeout: 10_000 }
+          );
+          event.notified = true;
+          event.notifiedAt = Date.now();
+          event.status = 'queued_codex';
+          event.deliveryMethod = 'codex_queue';
+          this._pendingCiEventByWorker.delete(event.tmuxName);
+          return true;
+        }
+      } catch {
+        // fall back to TUI sendKeys below
+      }
+
       const codexBusy = await this._isCodexWorkerBusy(event.tmuxName);
       const submitKey = codexBusy ? 'Tab' : 'Enter';
       try {
@@ -648,6 +670,7 @@ export class GitHubMonitor extends EventEmitter {
         event.notified = true;
         event.notifiedAt = Date.now();
         event.status = codexBusy ? 'queued_codex' : 'notified';
+        event.deliveryMethod = `tui_${submitKey.toLowerCase()}`;
         this._pendingCiEventByWorker.delete(event.tmuxName);
         return true;
       } catch (err) {
