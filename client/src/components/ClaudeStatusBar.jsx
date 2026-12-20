@@ -128,16 +128,25 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend, w
         <span
           className="csb-item"
           style={{
-            color: isCodex || cfg.autocompactEnabled ? 'var(--accent-primary)' : 'var(--text-muted)',
+            color:
+              isCodex
+                ? session?.codexCompactPct != null || session?.codexCompactTokenLimit != null
+                  ? 'var(--accent-primary)'
+                  : 'var(--text-muted)'
+                : cfg.autocompactEnabled
+                  ? 'var(--accent-primary)'
+                  : 'var(--text-muted)',
           }}
         >
           <Sparkles size={11} />
           <span>
             auto-compact:{' '}
             {isCodex
-              ? session?.codexCompactTokenLimit
-                ? `${formatTokens(session.codexCompactTokenLimit)} tok`
-                : 'default'
+              ? session?.codexCompactPct != null
+                ? `${session.codexCompactPct}%`
+                : session?.codexCompactTokenLimit
+                  ? `${formatTokens(session.codexCompactTokenLimit)} tok`
+                  : 'default'
               : cfg.autocompactEnabled
                 ? `${cfg.autocompactThresholdPct}%`
                 : 'off'}

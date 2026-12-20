@@ -814,18 +814,30 @@ export default function App() {
     });
   };
 
-  const handleSaveCodexCompaction = async (tmuxName, tokenLimit) => {
+  const handleSaveCodexCompaction = async (tmuxName, pct) => {
     const res = await fetch(`/api/sessions/${encodeURIComponent(tmuxName)}/codex-compaction`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tokenLimit }),
+      body: JSON.stringify({ pct }),
     });
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || 'Could not save the compaction threshold');
-    setSessions((current) => current.map((session) => session.tmuxName === tmuxName
-      ? { ...session, codexCompactTokenLimit: result.tokenLimit }
-      : session));
-    showToast('Compaction threshold saved for the next launch');
+    setSessions((current) =>
+      current.map((session) =>
+        session.tmuxName === tmuxName
+          ? {
+              ...session,
+              codexCompactPct: result.pct ?? null,
+              codexCompactTokenLimit: result.tokenLimit ?? null,
+            }
+          : session
+      )
+    );
+    showToast(
+      result.pct != null
+        ? `Codex auto-compact set to ${result.pct}% (${Math.round(result.tokenLimit / 1000)}k tok) for next launch`
+        : 'Codex auto-compact reset to default for next launch'
+    );
   };
 
   const handleSyncUsage = async () => {

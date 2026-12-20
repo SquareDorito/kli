@@ -249,9 +249,15 @@ export async function listTmuxSessions() {
     });
   }
 
-  return [...live, ...suspended].map((session) => session.kind === 'codex'
-    ? { ...session, codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null }
-    : session);
+  return [...live, ...suspended].map((session) =>
+    session.kind === 'codex'
+      ? {
+          ...session,
+          codexCompactPct: metaAll[session.tmuxName]?.codexCompactPct ?? null,
+          codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null,
+        }
+      : session
+  );
 }
 
 async function buildLaunchSpec({
@@ -441,14 +447,53 @@ export async function createTmuxSession({
   return meta;
 }
 
-export function setCodexCompactTokenLimit(tmuxName, limit) {
+export function computeCodexCompactTokenLimit(pct, contextWindowTokens = 200000) {
+  const windowTokens =
+    Number.isFinite(contextWindowTokens) && contextWindowTokens > 0
+      ? contextWindowTokens
+      : 200000;
+  return Math.max(1000, Math.round((pct / 100) * windowTokens));
+}
+
+export function setCodexCompactTokenLimit(tmuxName, input) {
   if (!tmuxName.startsWith(SESSION_PREFIX) || getSessionMeta(tmuxName)?.kind !== 'codex') {
     throw new Error('Select a Codex worker');
   }
+
+  // Support both `{ pct, tokenLimit, contextWindowTokens }` and legacy `(tmuxName, tokenLimit)`
+  const opts =
+    input !== null && typeof input === 'object' ? input : { tokenLimit: input };
+
+  if (opts.pct !== undefined) {
+    if (opts.pct === null || opts.pct === '') {
+      return updateSessionMeta(tmuxName, {
+        codexCompactPct: null,
+        codexCompactTokenLimit: null,
+      });
+    }
+    const pct = Math.round(Number(opts.pct));
+    if (!Number.isFinite(pct) || pct < 10 || pct > 99) {
+      throw new Error('Enter a compaction percentage between 10% and 99%');
+    }
+    const tokenLimit = computeCodexCompactTokenLimit(pct, opts.contextWindowTokens);
+    return updateSessionMeta(tmuxName, {
+      codexCompactPct: pct,
+      codexCompactTokenLimit: tokenLimit,
+    });
+  }
+
+  const limit = opts.tokenLimit ?? null;
   if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1)) {
     throw new Error('Enter a positive whole number of tokens or use the default');
   }
-  return updateSessionMeta(tmuxName, { codexCompactTokenLimit: limit });
+  const pct =
+    limit !== null && Number.isFinite(opts.contextWindowTokens) && opts.contextWindowTokens > 0
+      ? Math.min(99, Math.max(10, Math.round((limit / opts.contextWindowTokens) * 100)))
+      : null;
+  return updateSessionMeta(tmuxName, {
+    codexCompactPct: pct,
+    codexCompactTokenLimit: limit,
+  });
 }
 
 export async function renameTmuxSession(tmuxName, label, { concise = false } = {}) {

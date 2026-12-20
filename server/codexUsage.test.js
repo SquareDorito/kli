@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { parseCodexUsage } from './codexUsage.js';
+import { computeCodexCompactTokenLimit } from './tmuxManager.js';
 
 test('reads latest Codex context and quota values, ignoring partial output', () => {
   const event = {
@@ -26,4 +27,10 @@ test('reads latest Codex context and quota values, ignoring partial output', () 
     weekly: 6,
   });
   assert.equal(parseCodexUsage('{}\n'), null);
+});
+
+test('computes Codex compaction token limit from percentage and context window', () => {
+  assert.equal(computeCodexCompactTokenLimit(80, 200000), 160000);
+  assert.equal(computeCodexCompactTokenLimit(75, 258400), 193800);
+  assert.equal(computeCodexCompactTokenLimit(80, null), 160000);
 });

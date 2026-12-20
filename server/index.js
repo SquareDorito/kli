@@ -500,8 +500,22 @@ app.post('/api/system/restart', async (req, res) => {
 
 app.patch('/api/sessions/:tmuxName/codex-compaction', (req, res) => {
   try {
-    const session = setCodexCompactTokenLimit(req.params.tmuxName, req.body?.tokenLimit);
-    res.json({ tokenLimit: session.codexCompactTokenLimit });
+    const snapSess = usageTracker.getSnapshot().sessions?.[req.params.tmuxName];
+    const contextWindowTokens =
+      Number(req.body?.contextWindowTokens) ||
+      snapSess?.codexUsage?.contextWindowTokens ||
+      snapSess?.contextWindowTokens ||
+      200000;
+    const session = setCodexCompactTokenLimit(req.params.tmuxName, {
+      pct: req.body?.pct,
+      tokenLimit: req.body?.tokenLimit,
+      contextWindowTokens,
+    });
+    res.json({
+      pct: session.codexCompactPct ?? null,
+      tokenLimit: session.codexCompactTokenLimit ?? null,
+      contextWindowTokens,
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

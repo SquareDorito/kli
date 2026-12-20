@@ -31,15 +31,26 @@ function formatReset(ms) {
   return `${m}m`;
 }
 
-function CodexCompactionControl({ session, onSave }) {
+function CodexCompactionControl({ session, contextWindowTokens, onSave }) {
   const [open, setOpen] = useState(false);
-  const [value, setValue] = useState('');
+  const [pct, setPct] = useState(80);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const limit = session.codexCompactTokenLimit;
+
+  const windowTokens =
+    Number.isFinite(contextWindowTokens) && contextWindowTokens > 0
+      ? contextWindowTokens
+      : 200000;
+  const savedPct =
+    session.codexCompactPct != null
+      ? session.codexCompactPct
+      : session.codexCompactTokenLimit != null
+        ? Math.min(99, Math.max(10, Math.round((session.codexCompactTokenLimit / windowTokens) * 100)))
+        : null;
+  const computedTokens = Math.max(1000, Math.round((pct / 100) * windowTokens));
 
   const openModal = () => {
-    setValue(limit == null ? '' : String(limit));
+    setPct(savedPct ?? 80);
     setError('');
     setOpen(true);
   };
@@ -53,18 +64,22 @@ function CodexCompactionControl({ session, onSave }) {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
-  const submit = async (event) => {
-    event.preventDefault();
+  const saveValue = async (nextPct) => {
     setSaving(true);
     setError('');
     try {
-      await onSave(session.tmuxName, value === '' ? null : Number(value));
+      await onSave(session.tmuxName, nextPct);
       setOpen(false);
     } catch (err) {
       setError(err.message);
     } finally {
       setSaving(false);
     }
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    await saveValue(pct);
   };
 
   return (
@@ -74,11 +89,17 @@ function CodexCompactionControl({ session, onSave }) {
         className="autocompact-toggle"
         onClick={openModal}
         aria-haspopup="dialog"
-        title="Configure Codex auto-compact token threshold for this worker"
+        title={
+          savedPct != null
+            ? `Codex auto-compact at ${savedPct}% (~${formatTokens(
+                session.codexCompactTokenLimit || Math.round((savedPct / 100) * windowTokens)
+              )} tok)`
+            : 'Configure Codex auto-compact % threshold for this worker'
+        }
       >
-        <span className="ac-dot on" />
+        <span className={`ac-dot ${savedPct != null ? 'on' : ''}`} />
         <span>
-          Auto-compact {limit == null ? 'Default' : `${formatTokens(limit)} tok`}
+          Auto-compact {savedPct != null ? `${savedPct}%` : 'Default'}
         </span>
       </button>
       {open && (
@@ -95,21 +116,24 @@ function CodexCompactionControl({ session, onSave }) {
               </span>
             </div>
             <div className="modal-body">
-              <label className="field">
-                <span>Threshold in tokens (blank = Codex default)</span>
+              <div className="field">
+                <label>Threshold: {pct}%</label>
                 <input
-                  type="number"
-                  min="1"
-                  max={Number.MAX_SAFE_INTEGER}
+                  type="range"
+                  min="20"
+                  max="95"
                   step="1"
-                  placeholder="Use Codex default"
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
-                  autoFocus
+                  value={pct}
+                  onChange={(event) => setPct(Number(event.target.value))}
                 />
-              </label>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                  {pct}% → <strong>{formatTokens(computedTokens)}</strong> / {formatTokens(windowTokens)} tok
+                  {!contextWindowTokens ? ' (default 200k window)' : ''}
+                </div>
+              </div>
               <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
-                Applies to <strong>{session.label}</strong> on its next restart/launch.
+                Applies to <strong>{session.label}</strong> on its next restart/launch via{' '}
+                <code>model_auto_compact_token_limit</code>.
               </p>
               {error && (
                 <div className="drawer-error" role="alert">
@@ -118,6 +142,17 @@ function CodexCompactionControl({ session, onSave }) {
               )}
             </div>
             <div className="modal-footer">
+              {savedPct != null && (
+                <button
+                  className="btn-ghost"
+                  type="button"
+                  disabled={saving}
+                  onClick={() => saveValue(null)}
+                  style={{ marginRight: 'auto' }}
+                >
+                  Use Default
+                </button>
+              )}
               <button className="btn-ghost" type="button" onClick={() => setOpen(false)}>
                 Cancel
               </button>
@@ -192,12 +227,13 @@ export default function TopBar({
     ? usage?.sessions?.[activeSession.tmuxName]
     : usage?.activeSession;
   const codex = activeSessUsage?.codexUsage;
-  const codexLimitPct =
-    isCodex &&
-    activeSession?.codexCompactTokenLimit &&
-    codex?.contextWindowTokens > 0
-      ? Math.min(100, Math.round((activeSession.codexCompactTokenLimit / codex.contextWindowTokens) * 100))
-      : null;
+  const codexLimitPct = isCodex
+    ? activeSession?.codexCompactPct != null
+      ? activeSession.codexCompactPct
+      : activeSession?.codexCompactTokenLimit && codex?.contextWindowTokens > 0
+        ? Math.min(100, Math.round((activeSession.codexCompactTokenLimit / codex.contextWindowTokens) * 100))
+        : null
+    : null;
   const threshold = isCodex
     ? codexLimitPct
     : cfg.autocompactEnabled
@@ -269,7 +305,12 @@ export default function TopBar({
         ))}
 
         {isCodex ? (
-          <CodexCompactionControl key={activeSession.tmuxName} session={activeSession} onSave={onSaveCodexCompaction} />
+          <CodexCompactionControl
+            key={activeSession.tmuxName}
+            session={activeSession}
+            contextWindowTokens={codex?.contextWindowTokens || activeSessUsage?.contextWindowTokens || null}
+            onSave={onSaveCodexCompaction}
+          />
         ) : (
           <div className="autocompact-group">
             <button
