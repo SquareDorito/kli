@@ -1026,13 +1026,13 @@ export async function sendKeysToSession(
   tmuxName,
   keys,
   pressEnter = true,
-  { paneId = null, preferAgy = false } = {}
+  { paneId = null, preferAgy = false, submitKey = null } = {}
 ) {
   if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Invalid KLI session name');
   }
   const { driver, id } = await resolveSessionTarget(tmuxName);
-  return driver.sendKeys(id, keys, { pressEnter, paneId, preferAgy });
+  return driver.sendKeys(id, keys, { pressEnter, submitKey, paneId, preferAgy });
 }
 
 export async function sendCompactCommand(tmuxName) {

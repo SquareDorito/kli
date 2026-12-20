@@ -423,18 +423,31 @@ export async function capturePane(
 export async function sendKeys(
   rexSessionId,
   keys,
-  { pressEnter = true, paneId = null, preferAgy = false } = {}
+  { pressEnter = true, submitKey = null, paneId = null, preferAgy = false } = {}
 ) {
   const blockId = await resolveBlockId(rexSessionId, { paneId, preferAgy });
   if (!blockId) {
     throw new Error('Could not resolve Rex terminal block');
   }
-  const payload = pressEnter ? `${keys}\r` : keys;
-  await execRex(['block', 'call', '-b', blockId, 'write', JSON.stringify({ data: payload })], {
-    autostart: false,
-    timeout: 2500,
-  });
-  return { ok: true, target: blockId };
+  const finalSubmitKey = submitKey || (pressEnter ? 'Enter' : null);
+  const suffix = finalSubmitKey === 'Tab' ? '\t' : finalSubmitKey === 'Enter' ? '\r' : '';
+
+  if (keys && String(keys).length > 0) {
+    await execRex(
+      ['block', 'call', '-b', blockId, 'write', JSON.stringify({ data: String(keys) })],
+      { autostart: false, timeout: 2500 }
+    );
+  }
+  if (suffix) {
+    if (keys && String(keys).length > 0) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    await execRex(
+      ['block', 'call', '-b', blockId, 'write', JSON.stringify({ data: suffix })],
+      { autostart: false, timeout: 2500 }
+    );
+  }
+  return { ok: true, target: blockId, submitKey: finalSubmitKey };
 }
 
 export async function getPanePid(rexSessionId, paneId = null) {

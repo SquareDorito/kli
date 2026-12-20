@@ -307,6 +307,9 @@ export default function ProjectSidebar({
                   {projSessions.map((sess) => {
                     const isActive = sess.tmuxName === activeSessionName;
                     const workerStatus = getWorkerStatus(sess);
+                    const workerKind = sess.kind || 'agy';
+                    const providerTag =
+                      workerKind === 'codex' ? 'codex' : workerKind === 'shell' ? 'sh' : 'agy';
                     const ports = portsBySession[sess.tmuxName] || [];
                     // Prefix worker name with project alias (or project name)
                     let workerSuffix = sess.label;
@@ -359,24 +362,33 @@ export default function ProjectSidebar({
                               title="Sleeping (click to wake with --continue)"
                             />
                           ) : (
-                            <>
-                              <span
-                                className={`session-live-dot status-${workerStatus}`}
-                                title={
-                                  workerStatus === 'red'
-                                    ? 'Action required or failure'
-                                    : workerStatus === 'blue'
-                                    ? 'Turn completed (click to acknowledge)'
-                                    : workerStatus === 'green'
-                                    ? 'Working'
-                                    : workerStatus === 'bg'
-                                    ? 'Background task running (main worker idle)'
-                                    : 'Idle / acknowledged'
-                                }
-                              />
-                              <Terminal size={11} style={{ flexShrink: 0, opacity: 0.75 }} />
-                            </>
+                            <span
+                              className={`session-live-dot status-${workerStatus}`}
+                              title={
+                                workerStatus === 'red'
+                                  ? 'Action required or failure'
+                                  : workerStatus === 'blue'
+                                  ? 'Turn completed (click to acknowledge)'
+                                  : workerStatus === 'green'
+                                  ? 'Working'
+                                  : workerStatus === 'bg'
+                                  ? 'Background task running (main worker idle)'
+                                  : 'Idle / acknowledged'
+                              }
+                            />
                           )}
+                          <span
+                            className={`session-provider-pill kind-${providerTag}`}
+                            title={
+                              workerKind === 'codex'
+                                ? 'Codex CLI worker'
+                                : workerKind === 'shell'
+                                  ? 'Shell session'
+                                  : `agy CLI worker (${sess.mode || 'auto'})`
+                            }
+                          >
+                            {providerTag}
+                          </span>
                           <span className="session-label" title={sess.tmuxName}>
                             {displayLabel}
                           </span>
@@ -401,47 +413,51 @@ export default function ProjectSidebar({
                               sleep
                             </span>
                           ) : (
-                            <span className="session-mode-tag">
-                              {sess.kind === 'codex' ? 'codex' : sess.mode || 'auto'}
-                            </span>
+                            workerKind === 'agy' &&
+                            sess.mode &&
+                            sess.mode !== 'auto' && (
+                              <span className="session-mode-tag">{sess.mode}</span>
+                            )
                           )}
-                          {!sess.suspended && ['agy', 'codex'].includes(sess.kind || 'agy') && (
+                          <span className="session-actions">
+                            {!sess.suspended && ['agy', 'codex'].includes(workerKind) && (
+                              <button
+                                type="button"
+                                className="mini-icon-btn"
+                                title={`Sleep worker ${displayLabel} (free RAM)`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSuspendSession?.(sess.tmuxName);
+                                }}
+                              >
+                                <Moon size={10} />
+                              </button>
+                            )}
+                            {!sess.suspended && (
+                              <button
+                                type="button"
+                                className="mini-icon-btn"
+                                title={`Restart worker ${displayLabel}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRestartSession?.(sess.tmuxName);
+                                }}
+                              >
+                                <RotateCw size={10} />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              className="mini-icon-btn"
-                              title={`Sleep worker ${displayLabel} (free RAM)`}
+                              className="mini-icon-btn danger"
+                              title={`Kill worker ${displayLabel}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onSuspendSession?.(sess.tmuxName);
+                                onKillSession(sess.tmuxName);
                               }}
                             >
-                              <Moon size={10} />
+                              <X size={10} />
                             </button>
-                          )}
-                          {!sess.suspended && (
-                            <button
-                              type="button"
-                              className="mini-icon-btn"
-                              title={`Restart worker ${displayLabel}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRestartSession?.(sess.tmuxName);
-                              }}
-                            >
-                              <RotateCw size={10} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="mini-icon-btn danger"
-                            title={`Kill worker ${displayLabel}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onKillSession(sess.tmuxName);
-                            }}
-                          >
-                            <X size={10} />
-                          </button>
+                          </span>
                         </div>
                         {(ports.length > 0) && (
                           <div className="session-ports-row">

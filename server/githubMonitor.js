@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
-import { listTmuxSessions, sendKeysToSession } from './tmuxManager.js';
+import { captureSessionPane, listTmuxSessions, sendKeysToSession } from './tmuxManager.js';
 import { usageTracker } from './usageTracker.js';
 
 const execFileAsync = promisify(execFile);
@@ -217,7 +217,21 @@ export function summarizeChecks(rollup, fallbackRun = null) {
 }
 
 /**
- * Formats the automated hook message injected into an agy worker when CI transitions.
+ * Detects whether a Codex CLI TUI pane is currently executing a turn
+ * (in which case pressing `Tab` queues a follow-up natively instead of steering with `Enter`).
+ */
+export function isCodexPaneBusy(paneOutput) {
+  const tail = String(paneOutput || '')
+    .split('\n')
+    .slice(-18)
+    .join('\n');
+  return /(?:tab\s+to\s+queue|esc\s+to\s+interrupt|working\s*\(\d+s|thinking\s*\(\d+s|enter\s+to\s+steer)/i.test(
+    tail
+  );
+}
+
+/**
+ * Formats the automated hook message injected into an agy/codex worker when CI transitions.
  */
 export function formatCiHookPrompt(event) {
   const refLabel = event.prNumber
@@ -501,6 +515,7 @@ export class GitHubMonitor extends EventEmitter {
     this.execImpl = options.execImpl || execFileAsync;
     this.listSessionsImpl = options.listSessionsImpl || listTmuxSessions;
     this.sendKeysImpl = options.sendKeysImpl || sendKeysToSession;
+    this.capturePaneImpl = options.capturePaneImpl || captureSessionPane;
     this.usageTrackerImpl = options.usageTrackerImpl || usageTracker;
 
     this.config = loadConfig(this.configFile);
@@ -606,7 +621,42 @@ export class GitHubMonitor extends EventEmitter {
     return snap?.sessions?.[tmuxName]?.status === 'green';
   }
 
+  async _isCodexWorkerBusy(tmuxName) {
+    if (this._isWorkerBusy(tmuxName)) return true;
+    try {
+      const cap = await this.capturePaneImpl(tmuxName, { lines: 20, preferAgy: true });
+      return isCodexPaneBusy(cap?.output || '');
+    } catch {
+      return false;
+    }
+  }
+
   async _deliverCiEventToWorker(event, { force = false } = {}) {
+    const workerKind = this.workers[event.tmuxName]?.kind || event.workerKind || 'agy';
+    const prompt = formatCiHookPrompt(event);
+
+    // Codex CLI supports native follow-up queueing via `Tab` while running a turn
+    // (whereas `Enter` steers mid-turn). Queue via `Tab` when busy, `Enter` when idle.
+    if (workerKind === 'codex') {
+      const codexBusy = await this._isCodexWorkerBusy(event.tmuxName);
+      const submitKey = codexBusy ? 'Tab' : 'Enter';
+      try {
+        await this.sendKeysImpl(event.tmuxName, prompt, true, {
+          preferAgy: true,
+          submitKey,
+        });
+        event.notified = true;
+        event.notifiedAt = Date.now();
+        event.status = codexBusy ? 'queued_codex' : 'notified';
+        this._pendingCiEventByWorker.delete(event.tmuxName);
+        return true;
+      } catch (err) {
+        event.status = 'notify_failed';
+        event.error = err instanceof Error ? err.message : String(err);
+        return false;
+      }
+    }
+
     const busy = this._isWorkerBusy(event.tmuxName);
     if (!force && this.config.onlyWhenIdle && busy) {
       event.status = 'queued_busy';
@@ -614,7 +664,6 @@ export class GitHubMonitor extends EventEmitter {
       return false;
     }
 
-    const prompt = formatCiHookPrompt(event);
     try {
       await this.sendKeysImpl(event.tmuxName, prompt, true, { preferAgy: true });
       event.notified = true;
@@ -697,6 +746,7 @@ export class GitHubMonitor extends EventEmitter {
       ts: Date.now(),
       tmuxName: sess.tmuxName,
       workerLabel: sess.label || sess.tmuxName,
+      workerKind: sess.kind || 'agy',
       projectId: sess.projectId || null,
       repoSlug: ghInfo.repoSlug,
       branch: gitInfo.branch,
@@ -796,6 +846,7 @@ export class GitHubMonitor extends EventEmitter {
         this.workers[sess.tmuxName] = {
           tmuxName: sess.tmuxName,
           label: sess.label,
+          kind: sess.kind || 'agy',
           projectId: sess.projectId || null,
           cwd: chosenCwd,
           git,

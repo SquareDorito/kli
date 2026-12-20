@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   formatCiHookPrompt,
   GitHubMonitor,
+  isCodexPaneBusy,
   parseGitHubRepoSlug,
   parsePorcelainV2,
   summarizeChecks,
@@ -196,6 +197,91 @@ test('GitHubMonitor auto-messages worker on CI fail/pass transitions and queues 
     await monitor.pollGitHubOnce();
     assert.equal(sentMessages.length, 2);
     assert.match(sentMessages[1].text, /GitHub CI Passed on PR #19/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GitHubMonitor queues CI hooks natively via Tab for busy Codex workers and Enter when idle', async () => {
+  assert.equal(isCodexPaneBusy('Working (12s • esc to interrupt)\ntab to queue · enter to steer'), true);
+  assert.equal(isCodexPaneBusy('› ready for next task'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kli-gh-codex-'));
+  const configFile = path.join(tmpDir, 'github-monitor.json');
+  try {
+    let codexPaneText = 'Working (8s • esc to interrupt)\ntab to queue';
+    let currentPrRollup = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: '' }];
+    const sent = [];
+
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'gh' && args[0] === 'auth') return { stdout: 'ok', stderr: '' };
+      if (cmd === 'git' && args.includes('--porcelain=v2')) {
+        return { stdout: '# branch.oid aaa1111\n# branch.head feat/cdx\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('--git-common-dir')) {
+        return { stdout: '.git\n.git\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('get-url') && args.includes('origin')) {
+        return { stdout: 'https://github.com/SquareDorito/kli.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'pr') {
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 7,
+              title: 'Codex PR',
+              url: 'https://github.com/SquareDorito/kli/pull/7',
+              state: 'OPEN',
+              headRefOid: 'aaa1111',
+              statusCheckRollup: currentPrRollup,
+            },
+          ]),
+          stderr: '',
+        };
+      }
+      throw new Error('no upstream');
+    };
+
+    const monitor = new GitHubMonitor({
+      configFile,
+      execImpl: fakeExec,
+      listSessionsImpl: async () => [
+        {
+          tmuxName: 'kli_codex_9999',
+          label: 'kli codex',
+          projectId: 'proj_kli',
+          projectPath: tmpDir,
+          currentPath: tmpDir,
+          kind: 'codex',
+          suspended: false,
+        },
+      ],
+      capturePaneImpl: async () => ({ output: codexPaneText }),
+      sendKeysImpl: async (tmuxName, text, pressEnter, opts) => {
+        sent.push({ tmuxName, text, pressEnter, submitKey: opts?.submitKey });
+      },
+      usageTrackerImpl: { getSnapshot: () => ({ sessions: {} }) },
+    });
+
+    // Baseline
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(sent.length, 0);
+
+    // CI fails while Codex pane is busy -> queues via native Tab!
+    currentPrRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
+    await monitor.pollGitHubOnce();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].submitKey, 'Tab');
+    assert.equal(monitor.events[0].status, 'queued_codex');
+
+    // CI passes while Codex pane is idle -> submits immediately via Enter!
+    codexPaneText = '› ';
+    currentPrRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+    await monitor.pollGitHubOnce();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].submitKey, 'Enter');
+    assert.equal(monitor.events[0].status, 'notified');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

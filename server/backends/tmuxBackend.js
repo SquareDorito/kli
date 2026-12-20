@@ -291,13 +291,23 @@ export async function capturePane(
 export async function sendKeys(
   name,
   keys,
-  { pressEnter = true, paneId = null, preferAgy = false } = {}
+  { pressEnter = true, submitKey = null, paneId = null, preferAgy = false } = {}
 ) {
   const target = paneId || (await resolveTargetPane(name, preferAgy));
-  const args = ['send-keys', '-t', target, keys];
-  if (pressEnter) args.push('Enter');
-  await execFileAsync('tmux', args, { timeout: 2000 });
-  return { ok: true, target };
+  const finalSubmitKey = submitKey || (pressEnter ? 'Enter' : null);
+
+  if (keys !== undefined && keys !== null && String(keys).length > 0) {
+    await execFileAsync('tmux', ['send-keys', '-t', target, '-l', '--', String(keys)], {
+      timeout: 2000,
+    });
+  }
+  if (finalSubmitKey) {
+    if (keys && String(keys).length > 0) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    await execFileAsync('tmux', ['send-keys', '-t', target, finalSubmitKey], { timeout: 2000 });
+  }
+  return { ok: true, target, submitKey: finalSubmitKey };
 }
 
 export async function getPanePid(name, target = null) {
