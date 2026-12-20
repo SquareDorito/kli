@@ -32,7 +32,7 @@ async function listCodexSessionRollouts(execImpl = run) {
         return [pid, name];
       })
   );
-  const results = [];
+  const matched = [];
   for (const pid of codex) {
     let ancestor = pid;
     const seen = new Set();
@@ -42,17 +42,43 @@ async function listCodexSessionRollouts(execImpl = run) {
     }
     const session = paneMap.get(ancestor);
     if (!session?.startsWith('kli_')) continue;
-    try {
-      const files = await execImpl('lsof', ['-p', pid, '-Fn'], { maxBuffer: 1024 * 1024 });
-      const filename = files.stdout
-        .split('\n')
-        .find((line) => /^n.*\/sessions\/.*rollout-.*\.jsonl$/.test(line))
-        ?.slice(1);
-      if (!filename) continue;
-      results.push({ session, pid, filename, threadId: parseCodexThreadIdFromPath(filename) });
-    } catch {
-      /* Process may have exited. */
+    matched.push({ pid, session });
+  }
+  if (matched.length === 0) return [];
+
+  const sessionByPid = new Map(matched.map((m) => [m.pid, m.session]));
+  const results = [];
+  try {
+    const files = await execImpl(
+      'lsof',
+      ['-nP', '-p', matched.map((m) => m.pid).join(','), '-F', 'pn'],
+      { maxBuffer: 4 * 1024 * 1024 }
+    ).catch((err) => ({ stdout: err?.stdout || '' }));
+
+    let currentPid = null;
+    const foundPids = new Set();
+    for (const line of String(files.stdout || '').split('\n')) {
+      if (line.startsWith('p')) {
+        currentPid = line.slice(1).trim();
+      } else if (
+        currentPid &&
+        !foundPids.has(currentPid) &&
+        /^n.*\/sessions\/.*rollout-.*\.jsonl$/.test(line)
+      ) {
+        const session = sessionByPid.get(currentPid);
+        if (!session) continue;
+        const filename = line.slice(1);
+        foundPids.add(currentPid);
+        results.push({
+          session,
+          pid: currentPid,
+          filename,
+          threadId: parseCodexThreadIdFromPath(filename),
+        });
+      }
     }
+  } catch {
+    /* Process may have exited. */
   }
   return results;
 }
@@ -108,14 +134,24 @@ export function parseCodexUsage(text) {
 export async function collectCodexUsage() {
   const entries = await listCodexSessionRollouts();
   const result = {};
-  for (const { session, filename } of entries) {
-    try {
-      const fd = fs.openSync(filename, 'r');
-      let text;
-      try { const size = fs.fstatSync(fd).size; const length = Math.min(size, 512 * 1024); const buffer = Buffer.alloc(length); fs.readSync(fd, buffer, 0, length, size - length); text = buffer.toString('utf8'); } finally { fs.closeSync(fd); }
-      const usage = parseCodexUsage(text);
-      if (usage) result[session] = usage;
-    } catch { /* Process may have exited. */ }
-  }
+  await Promise.all(
+    entries.map(async ({ session, filename }) => {
+      let handle = null;
+      try {
+        handle = await fs.promises.open(filename, 'r');
+        const { size } = await handle.stat();
+        const length = Math.min(size, 512 * 1024);
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, Math.max(0, size - length));
+        const text = buffer.subarray(0, bytesRead).toString('utf8');
+        const usage = parseCodexUsage(text);
+        if (usage) result[session] = usage;
+      } catch {
+        /* Process may have exited. */
+      } finally {
+        if (handle) await handle.close().catch(() => {});
+      }
+    })
+  );
   return result;
 }

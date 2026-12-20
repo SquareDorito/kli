@@ -106,7 +106,7 @@ export default function TerminalPane({
   const onPreviewFileRef = useRef(onPreviewFile);
   const onPtyBackendChangeRef = useRef(onPtyBackendChange);
 
-  const MAX_WARM_TERMINALS = 8;
+  const MAX_WARM_TERMINALS = 4;
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');

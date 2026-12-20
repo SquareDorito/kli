@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { parseCodexUsage, parseCodexThreadIdFromPath } from './codexUsage.js';
+import { parseCodexUsage, parseCodexThreadIdFromPath, findCodexThreadId } from './codexUsage.js';
 import { computeCodexCompactTokenLimit } from './tmuxManager.js';
 
 test('reads latest Codex context and quota values, ignoring partial output', () => {
@@ -43,4 +43,29 @@ test('extracts Codex thread UUID from rollout jsonl path', () => {
     '01a28ec8-b5db-7771-bff1-c13f41faf869'
   );
   assert.equal(parseCodexThreadIdFromPath('/tmp/not-a-session.jsonl'), null);
+});
+
+test('findCodexThreadId batches lsof across multiple codex PIDs in one call', async () => {
+  const lsofCalls = [];
+  const fakeExec = async (cmd, args) => {
+    if (cmd === 'tmux') return { stdout: 'kli_a\t100\nkli_b\t200\n' };
+    if (cmd === 'ps') return { stdout: '101 100 codex\n201 200 /Users/knoh/.local/bin/codex\n' };
+    if (cmd === 'lsof') {
+      lsofCalls.push(args);
+      return {
+        stdout: [
+          'p101',
+          'n/Users/knoh/.codex/sessions/2026/12/19/rollout-2026-12-19T09-50-48-11111111-1111-1111-1111-111111111111.jsonl',
+          'p201',
+          'n/Users/knoh/.codex/sessions/2026/12/19/rollout-2026-12-19T09-50-48-22222222-2222-2222-2222-222222222222.jsonl',
+        ].join('\n'),
+      };
+    }
+    return { stdout: '' };
+  };
+
+  const tid = await findCodexThreadId('kli_b', { execImpl: fakeExec });
+  assert.equal(tid, '22222222-2222-2222-2222-222222222222');
+  assert.equal(lsofCalls.length, 1);
+  assert.ok(lsofCalls[0].includes('101,201'));
 });

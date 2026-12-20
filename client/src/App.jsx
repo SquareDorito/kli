@@ -177,29 +177,47 @@ export default function App() {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async ({ full = true } = {}) => {
     try {
-      const authed = await checkAuth();
-      if (!authed) return;
-      const [projRes, healthRes, usageRes, portsRes, ghRes] = await Promise.all([
-        fetch('/api/projects'),
-        fetch('/api/health'),
-        fetch('/api/usage'),
-        fetch('/api/ports'),
-        fetch('/api/github/status').catch(() => ({ ok: false })),
-      ]);
+      if (full) {
+        const authed = await checkAuth();
+        if (!authed) return;
+      }
+
+      const projUrl = full ? '/api/projects' : '/api/projects?reconcile=0';
+      const requests = full
+        ? [
+            fetch(projUrl),
+            fetch('/api/health'),
+            fetch('/api/usage'),
+            fetch('/api/ports'),
+            fetch('/api/github/status').catch(() => ({ ok: false })),
+          ]
+        : [fetch(projUrl), fetch('/api/ports')];
+
+      const responses = await Promise.all(requests);
+      const projRes = responses[0];
+      if (projRes.status === 401) {
+        await checkAuth();
+        return;
+      }
+      const portsRes = full ? responses[3] : responses[1];
+      const healthRes = full ? responses[1] : null;
+      const usageRes = full ? responses[2] : null;
+      const ghRes = full ? responses[4] : null;
+
       const projData = await projRes.json();
-      const healthData = await healthRes.json();
-      const usageData = await usageRes.json();
-      const portsData = portsRes.ok ? await portsRes.json() : { ports: {} };
-      const ghData = ghRes.ok ? await ghRes.json() : null;
+      const portsData = portsRes?.ok ? await portsRes.json() : { ports: {} };
+      const healthData = healthRes?.ok ? await healthRes.json() : null;
+      const usageData = usageRes?.ok ? await usageRes.json() : null;
+      const ghData = ghRes?.ok ? await ghRes.json() : null;
 
       const nextProjects = projData.projects || [];
       const nextSessions = projData.sessions || [];
       setProjects(nextProjects);
       setSessions(nextSessions);
-      setEnvHealth(healthData.env || null);
-      setUsage(projData.usage || usageData);
+      if (healthData) setEnvHealth(healthData.env || null);
+      if (projData.usage || usageData) setUsage(projData.usage || usageData);
       setPortsBySession(portsData.ports || {});
       if (ghData) setGithubStatus(ghData);
 
@@ -379,9 +397,22 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    refreshAll();
-    const interval = setInterval(refreshAll, 12000);
-    return () => clearInterval(interval);
+    refreshAll({ full: true });
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        refreshAll({ full: false });
+      }
+    }, 12000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        refreshAll({ full: false });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [refreshAll]);
 
   // Live WebSocket for usage & autocompact events
@@ -513,9 +544,13 @@ export default function App() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to launch session');
-    await refreshAll();
+    // Optimistically select and mount the new terminal immediately without waiting for refreshAll()
+    setSessions((prev) =>
+      prev.some((s) => s.tmuxName === data.session.tmuxName) ? prev : [...prev, data.session]
+    );
     setActiveSessionName(data.session.tmuxName);
     showToast(`Launched ${data.session.backend || 'tmux'} session ${data.session.label}`);
+    void refreshAll({ full: false });
   };
 
   const handleOpenInRex = async (tmuxName) => {
@@ -872,7 +907,10 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to wake worker');
-        await refreshAll();
+        setSessions((prev) =>
+          prev.map((s) => (s.tmuxName === tmuxName ? { ...s, suspended: false, suspendedAt: null } : s))
+        );
+        void refreshAll({ full: false });
       } catch (err) {
         showToast(`Wake failed: ${err.message}`);
         return;

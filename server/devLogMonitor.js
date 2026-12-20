@@ -6,6 +6,7 @@ import {
   listTmuxSessions,
   captureSessionPane,
   sendKeysToSession,
+  hasActiveKindInMeta,
 } from './tmuxManager.js';
 import { usageTracker } from './usageTracker.js';
 import { isGeminiTriageConfigured, triageDevError } from './geminiTriage.js';
@@ -373,6 +374,11 @@ class DevLogMonitor extends EventEmitter {
 
   async pollOnce() {
     if (this._polling) return;
+    if (!this.config.enabled || !hasActiveKindInMeta('server')) {
+      this._monitoredServers = [];
+      this._lastLinesBySession.clear();
+      return;
+    }
     this._polling = true;
 
     try {
@@ -391,7 +397,7 @@ class DevLogMonitor extends EventEmitter {
         if (!liveSet.has(key)) this._lastLinesBySession.delete(key);
       }
 
-      if (!this.config.enabled || serverSessions.length === 0) return;
+      if (serverSessions.length === 0) return;
 
       for (const srv of serverSessions) {
         let captured;

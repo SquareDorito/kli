@@ -201,13 +201,9 @@ export async function discoverLiveAgyMappings(deps = {}) {
     return { bySession: new Map(), entries: [] };
   }
 
-  const [lsofOut, psOut, panesOut] = await Promise.all([
-    execFileAsync('lsof', ['-F', 'pcn', '+D', presenceDir], {
-      timeout: 3000,
-      maxBuffer: 2 * 1024 * 1024,
-    })
-      .then((r) => r.stdout || '')
-      .catch((err) => err?.stdout || ''),
+  // Run fast ps + tmux list-panes first so we only invoke `lsof -p <agyPids>` (~35ms)
+  // instead of scanning the entire presence directory with `lsof +D` (~660ms).
+  const [psOut, panesOut] = await Promise.all([
     execFileAsync('ps', ['-eo', 'pid=,ppid=,comm='], {
       timeout: 2500,
       maxBuffer: 2 * 1024 * 1024,
@@ -228,9 +224,34 @@ export async function discoverLiveAgyMappings(deps = {}) {
       .catch(() => ''),
   ]);
 
-  const lsofRecords = parseLsofPresenceOutput(lsofOut);
   const psMap = parsePsTreeOutput(psOut);
   const panes = parseTmuxPanesOutput(panesOut);
+  if (panes.length === 0) {
+    return { bySession: new Map(), entries: [] };
+  }
+
+  const agyPids = [];
+  for (const [pid, proc] of psMap.entries()) {
+    if (/(?:^|\/)agy$/i.test(proc.comm)) {
+      agyPids.push(pid);
+    }
+  }
+  if (agyPids.length === 0) {
+    return { bySession: new Map(), entries: [] };
+  }
+
+  const lsofOut = await execFileAsync(
+    'lsof',
+    ['-nP', '-F', 'pcn', '-p', agyPids.join(',')],
+    {
+      timeout: 3000,
+      maxBuffer: 4 * 1024 * 1024,
+    }
+  )
+    .then((r) => r.stdout || '')
+    .catch((err) => err?.stdout || '');
+
+  const lsofRecords = parseLsofPresenceOutput(lsofOut);
 
   return resolveAgyMappingsFromSnapshots({ lsofRecords, psMap, panes });
 }

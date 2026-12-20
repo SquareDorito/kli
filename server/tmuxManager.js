@@ -62,6 +62,9 @@ export function normalizeWorkerLabel(rawLabel, { concise = false, maxWords = 3, 
   return cleaned;
 }
 
+let cachedSessionMeta = null;
+let cachedSessionMetaMtimeMs = 0;
+
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -70,17 +73,34 @@ function ensureDataDir() {
 
 function loadSessionMeta() {
   ensureDataDir();
-  if (!fs.existsSync(SESSIONS_META_FILE)) return {};
   try {
-    return JSON.parse(fs.readFileSync(SESSIONS_META_FILE, 'utf-8')) || {};
+    const st = fs.statSync(SESSIONS_META_FILE);
+    if (cachedSessionMeta && st.mtimeMs === cachedSessionMetaMtimeMs) {
+      return cachedSessionMeta;
+    }
+    const parsed = JSON.parse(fs.readFileSync(SESSIONS_META_FILE, 'utf-8')) || {};
+    cachedSessionMeta = parsed;
+    cachedSessionMetaMtimeMs = st.mtimeMs;
+    return cachedSessionMeta;
   } catch {
-    return {};
+    cachedSessionMeta = {};
+    cachedSessionMetaMtimeMs = 0;
+    return cachedSessionMeta;
   }
 }
 
 function saveSessionMeta(meta) {
   ensureDataDir();
-  fs.writeFileSync(SESSIONS_META_FILE, JSON.stringify(meta, null, 2));
+  const tmpFile = `${SESSIONS_META_FILE}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(meta, null, 2));
+  fs.renameSync(tmpFile, SESSIONS_META_FILE);
+  try {
+    cachedSessionMeta = meta;
+    cachedSessionMetaMtimeMs = fs.statSync(SESSIONS_META_FILE).mtimeMs;
+  } catch {
+    cachedSessionMeta = meta;
+    cachedSessionMetaMtimeMs = 0;
+  }
 }
 
 export function getSessionMeta(tmuxName) {
@@ -88,8 +108,17 @@ export function getSessionMeta(tmuxName) {
   return all[tmuxName] || null;
 }
 
-export function updateSessionMeta(tmuxName, patch) {
+export function hasActiveKindInMeta(kind) {
   const all = loadSessionMeta();
+  for (const [tmuxName, meta] of Object.entries(all)) {
+    if (!tmuxName.startsWith(SESSION_PREFIX) || !meta || meta.suspended) continue;
+    if ((meta.kind || 'agy') === kind) return true;
+  }
+  return false;
+}
+
+export function updateSessionMeta(tmuxName, patch) {
+  const all = { ...loadSessionMeta() };
   all[tmuxName] = { ...(all[tmuxName] || {}), ...patch };
   saveSessionMeta(all);
   return all[tmuxName];
@@ -194,70 +223,117 @@ async function resolveSessionTarget(tmuxName) {
   return { backend: 'tmux', driver: tmuxBackend, id: tmuxName, meta };
 }
 
-export async function checkEnvironment() {
-  const [tmuxVer, rexVer, agyBin] = await Promise.all([
-    tmuxBackend.checkAvailable(),
-    rexBackend.checkAvailable(),
-    (async () => {
-      try {
-        const { stdout } = await execFileAsync('which', ['agy'], { timeout: 2000 });
-        return stdout.trim() || null;
-      } catch {
-        const fallback = path.join(process.env.HOME || '', '.local', 'bin', 'agy');
-        return fs.existsSync(fallback) ? fallback : null;
-      }
-    })(),
-  ]);
+let cachedEnvInfo = null;
+let cachedEnvAt = 0;
+let envCheckInFlight = null;
+const ENV_CACHE_TTL_MS = 60_000;
 
-  return { tmux: tmuxVer, rex: rexVer, agy: agyBin };
+export async function checkEnvironment({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedEnvInfo && now - cachedEnvAt < ENV_CACHE_TTL_MS) {
+    return cachedEnvInfo;
+  }
+  if (!forceRefresh && envCheckInFlight) {
+    return envCheckInFlight;
+  }
+  envCheckInFlight = (async () => {
+    const [tmuxVer, rexVer, agyBin] = await Promise.all([
+      tmuxBackend.checkAvailable(),
+      rexBackend.checkAvailable(),
+      (async () => {
+        try {
+          const { stdout } = await execFileAsync('which', ['agy'], { timeout: 2000 });
+          return stdout.trim() || null;
+        } catch {
+          const fallback = path.join(process.env.HOME || '', '.local', 'bin', 'agy');
+          return fs.existsSync(fallback) ? fallback : null;
+        }
+      })(),
+    ]);
+    cachedEnvInfo = { tmux: tmuxVer, rex: rexVer, agy: agyBin };
+    cachedEnvAt = Date.now();
+    return cachedEnvInfo;
+  })();
+  try {
+    return await envCheckInFlight;
+  } finally {
+    envCheckInFlight = null;
+  }
 }
 
-export async function listTmuxSessions() {
-  const metaAll = loadSessionMeta();
-  const [tmuxSessions, rexSessions] = await Promise.all([
-    tmuxBackend.listSessions(metaAll),
-    rexBackend.listSessions(metaAll),
-  ]);
-  const live = [...tmuxSessions, ...rexSessions];
-  const liveNames = new Set(live.map((s) => s.tmuxName));
-  const suspended = [];
+let cachedSessionsList = null;
+let cachedSessionsListAt = 0;
+let sessionsListInFlight = null;
+const SESSIONS_LIST_CACHE_TTL_MS = 1500;
 
-  for (const [tmuxName, meta] of Object.entries(metaAll)) {
-    if (!tmuxName.startsWith(SESSION_PREFIX) || !meta || !meta.suspended) continue;
-    if (liveNames.has(tmuxName)) continue;
-    suspended.push({
-      tmuxName,
-      label: meta.label || tmuxName.replace(SESSION_PREFIX, ''),
-      projectId: meta.projectId || null,
-      projectPath: meta.projectPath || null,
-      kind: meta.kind || 'agy',
-      model: meta.model || 'default',
-      mode: meta.mode || 'auto',
-      effort: meta.effort || 'medium',
-      sandbox: Boolean(meta.sandbox),
-      backend: getBackendForMeta(meta),
-      attached: false,
-      suspended: true,
-      suspendedAt: meta.suspendedAt || null,
-      createdAt: meta.createdAt || null,
-      agyConversationId: meta.agyConversationId || null,
-      agyWindowId: meta.agyWindowId || null,
-      agyWindowIndex: meta.agyWindowIndex ?? null,
-      agyPaneId: meta.agyPaneId || null,
-      currentPath: meta.projectPath || null,
-      currentCommand: 'sleeping',
-    });
+export function invalidateSessionListCache() {
+  cachedSessionsList = null;
+  cachedSessionsListAt = 0;
+}
+
+export async function listTmuxSessions({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedSessionsList && now - cachedSessionsListAt < SESSIONS_LIST_CACHE_TTL_MS) {
+    return cachedSessionsList;
   }
+  if (!forceRefresh && sessionsListInFlight) {
+    return sessionsListInFlight;
+  }
+  sessionsListInFlight = (async () => {
+    const metaAll = loadSessionMeta();
+    const [tmuxSessions, rexSessions] = await Promise.all([
+      tmuxBackend.listSessions(metaAll),
+      rexBackend.listSessions(metaAll),
+    ]);
+    const live = [...tmuxSessions, ...rexSessions];
+    const liveNames = new Set(live.map((s) => s.tmuxName));
+    const suspended = [];
 
-  return [...live, ...suspended].map((session) =>
-    session.kind === 'codex'
-      ? {
-          ...session,
-          codexCompactPct: metaAll[session.tmuxName]?.codexCompactPct ?? null,
-          codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null,
-        }
-      : session
-  );
+    for (const [tmuxName, meta] of Object.entries(metaAll)) {
+      if (!tmuxName.startsWith(SESSION_PREFIX) || !meta || !meta.suspended) continue;
+      if (liveNames.has(tmuxName)) continue;
+      suspended.push({
+        tmuxName,
+        label: meta.label || tmuxName.replace(SESSION_PREFIX, ''),
+        projectId: meta.projectId || null,
+        projectPath: meta.projectPath || null,
+        kind: meta.kind || 'agy',
+        model: meta.model || 'default',
+        mode: meta.mode || 'auto',
+        effort: meta.effort || 'medium',
+        sandbox: Boolean(meta.sandbox),
+        backend: getBackendForMeta(meta),
+        attached: false,
+        suspended: true,
+        suspendedAt: meta.suspendedAt || null,
+        createdAt: meta.createdAt || null,
+        agyConversationId: meta.agyConversationId || null,
+        agyWindowId: meta.agyWindowId || null,
+        agyWindowIndex: meta.agyWindowIndex ?? null,
+        agyPaneId: meta.agyPaneId || null,
+        currentPath: meta.projectPath || null,
+        currentCommand: 'sleeping',
+      });
+    }
+
+    const result = [...live, ...suspended].map((session) =>
+      session.kind === 'codex'
+        ? {
+            ...session,
+            codexCompactPct: metaAll[session.tmuxName]?.codexCompactPct ?? null,
+            codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null,
+          }
+        : session
+    );
+    cachedSessionsList = result;
+    cachedSessionsListAt = Date.now();
+    return result;
+  })();
+  try {
+    return await sessionsListInFlight;
+  } finally {
+    sessionsListInFlight = null;
+  }
 }
 
 async function buildLaunchSpec({
@@ -296,6 +372,10 @@ async function buildLaunchSpec({
 
   if (kind === 'codex') {
     const args = ['codex', '--yolo', '--dangerously-bypass-hook-trust'];
+    // Skip interactive zsh shell_snapshot (~550ms+ with OMZ/p10k) unless explicitly enabled
+    if (process.env.KLI_CODEX_SHELL_SNAPSHOT !== '1') {
+      args.push('--disable', 'shell_snapshot');
+    }
     if (model && model !== 'default') args.push('--model', model);
     if (codexCompactTokenLimit !== null) {
       args.push('-c', 'model_auto_compact_token_limit=' + codexCompactTokenLimit);
@@ -444,6 +524,7 @@ export async function createTmuxSession({
   };
 
   updateSessionMeta(tmuxName, meta);
+  invalidateSessionListCache();
   return meta;
 }
 
@@ -521,6 +602,7 @@ export async function renameTmuxSession(tmuxName, label, { concise = false } = {
   if (updated?.backend === 'rex' && updated?.rexSessionId) {
     await rexBackend.renameSession(updated.rexSessionId, finalLabel);
   }
+  invalidateSessionListCache();
   return updated;
 }
 
@@ -531,9 +613,10 @@ export async function killTmuxSession(tmuxName) {
   const { driver, id } = await resolveSessionTarget(tmuxName);
   await driver.killSession(id);
 
-  const all = loadSessionMeta();
+  const all = { ...loadSessionMeta() };
   delete all[tmuxName];
   saveSessionMeta(all);
+  invalidateSessionListCache();
   return { killed: tmuxName };
 }
 
@@ -546,13 +629,16 @@ export async function suspendTmuxSession(tmuxName) {
     throw new Error('Worker metadata not found');
   }
   // Snapshot the live agy conversation ID before killing the session so wake resumes it accurately
-  await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
+  if ((meta.kind || 'agy') === 'agy') {
+    await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
+  }
   const { driver, id } = await resolveSessionTarget(tmuxName);
   await driver.killSession(id);
   updateSessionMeta(tmuxName, {
     suspended: true,
     suspendedAt: new Date().toISOString(),
   });
+  invalidateSessionListCache();
   return { suspended: tmuxName, label: meta.label || tmuxName };
 }
 
@@ -631,6 +717,7 @@ export async function wakeTmuxSession(tmuxName) {
     });
   }
 
+  invalidateSessionListCache();
   return { woke: tmuxName, label: meta.label || tmuxName, backend };
 }
 
@@ -710,7 +797,9 @@ export async function restartTmuxSession(tmuxName) {
 
   // Dynamically refresh the live tmux-window <-> agy-conversation mapping right before restarting
   // so any interactive /resume or /new switches are preserved accurately.
-  await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
+  if ((sess.kind || 'agy') === 'agy') {
+    await syncLiveAgySessionMappings({ targetTmuxName: tmuxName }).catch(() => {});
+  }
 
   const meta = loadSessionMeta()[tmuxName] || {};
   const backend = getBackendForMeta(meta);
@@ -753,6 +842,7 @@ export async function restartTmuxSession(tmuxName) {
       rexSessionId: res.rexSessionId,
       restartedAt: new Date().toISOString(),
     });
+    invalidateSessionListCache();
     return {
       restarted: tmuxName,
       target: res.target,
@@ -768,8 +858,8 @@ export async function restartTmuxSession(tmuxName) {
     targetPaneId: meta.agyPaneId || null,
     env: sessionEnv,
   });
-  await tmuxBackend.sourceThemeConf();
   updateSessionMeta(tmuxName, { restartedAt: new Date().toISOString() });
+  invalidateSessionListCache();
   return { ...res, resumedConversationId: resumeConversationId || null };
 }
 
@@ -778,8 +868,25 @@ export async function reloadTmuxConfig() {
 }
 
 export async function recycleAllKliTmuxSessions() {
-  await syncLiveAgySessionMappings().catch(() => {});
-  return tmuxBackend.recycleAllKliSessions();
+  if (hasActiveKindInMeta('agy')) {
+    await syncLiveAgySessionMappings().catch(() => {});
+  }
+  const res = await tmuxBackend.recycleAllKliSessions();
+  invalidateSessionListCache();
+  return res;
+}
+
+async function runWithConcurrency(items, concurrency, fn) {
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let idx = 0;
+  const workers = Array.from({ length: limit }, async () => {
+    while (idx < items.length) {
+      const current = idx;
+      idx += 1;
+      await fn(items[current], current);
+    }
+  });
+  await Promise.all(workers);
 }
 
 export async function restartAllAgyWorkers({
@@ -788,14 +895,15 @@ export async function restartAllAgyWorkers({
   excludeTmuxNames = null,
 } = {}) {
   await tmuxBackend.sourceThemeConf();
-  const sessions = await listTmuxSessions();
-  const agentSessions = sessions.filter((s) => isAgentWorkerKind(s.kind));
+  const sessions = await listTmuxSessions({ forceRefresh: true });
+  const agentSessions = sessions.filter((s) => isAgentWorkerKind(s.kind) && !s.suspended);
   const snap = usageTracker ? usageTracker.getSnapshot() : null;
   const excludeSet = excludeTmuxNames ? new Set(excludeTmuxNames) : null;
 
   const restarted = [];
   const skipped = [];
   const failed = [];
+  const toRestart = [];
 
   for (const sess of agentSessions) {
     if (excludeSet?.has(sess.tmuxName)) {
@@ -807,14 +915,24 @@ export async function restartAllAgyWorkers({
       skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'busy' });
       continue;
     }
+    toRestart.push(sess);
+  }
+
+  // Snapshot all live agy mappings once up front instead of per worker
+  if (toRestart.some((s) => (s.kind || 'agy') === 'agy')) {
+    await syncLiveAgySessionMappings().catch(() => {});
+  }
+
+  await runWithConcurrency(toRestart, 4, async (sess) => {
     try {
       await restartTmuxSession(sess.tmuxName);
       restarted.push({ tmuxName: sess.tmuxName, label: sess.label, backend: sess.backend || 'tmux' });
     } catch (err) {
       failed.push({ tmuxName: sess.tmuxName, label: sess.label, error: err.message });
     }
-  }
+  });
 
+  invalidateSessionListCache();
   return { restarted, skipped, failed, totalAgy: agentSessions.length };
 }
 
@@ -848,6 +966,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
     const failed = [];
     let appliedTmuxConf = false;
 
+    const toRestore = [];
     for (const [tmuxName, meta] of entries) {
       if (meta.suspended) {
         skipped.push({ tmuxName, reason: 'suspended' });
@@ -857,12 +976,16 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
         skipped.push({ tmuxName, reason: 'already_running' });
         continue;
       }
-
       if (Number.isFinite(maxWorkers) && maxWorkers > 0 && runningCount >= maxWorkers) {
         skipped.push({ tmuxName, reason: 'max_workers_reached' });
         continue;
       }
+      runningCount += 1;
+      liveNames.add(tmuxName);
+      toRestore.push([tmuxName, meta]);
+    }
 
+    await runWithConcurrency(toRestore, 4, async ([tmuxName, meta]) => {
       try {
         const cwd =
           meta.projectPath && fs.existsSync(meta.projectPath)
@@ -894,7 +1017,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           const rexVer = await rexBackend.checkAvailable();
           if (!rexVer) {
             skipped.push({ tmuxName, reason: 'rex_unavailable' });
-            continue;
+            return;
           }
           const created = await rexBackend.createSession({
             name: tmuxName,
@@ -919,8 +1042,6 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           updateSessionMeta(tmuxName, { resumedAt: new Date().toISOString() });
         }
 
-        runningCount += 1;
-        liveNames.add(tmuxName);
         resumed.push({
           tmuxName,
           backend,
@@ -930,9 +1051,8 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
         });
       } catch (err) {
         if (/duplicate session/i.test(err?.stderr || err?.message || '')) {
-          liveNames.add(tmuxName);
           skipped.push({ tmuxName, reason: 'already_running' });
-          continue;
+          return;
         }
         failed.push({
           tmuxName,
@@ -940,11 +1060,12 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           error: err.message,
         });
       }
-    }
+    });
 
     if (appliedTmuxConf) {
       await tmuxBackend.sourceThemeConf();
     }
+    invalidateSessionListCache();
 
     return { resumed, skipped, failed };
   })();
@@ -967,9 +1088,31 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
   }
   if (!sessions.length) return;
   const snap = usageTracker.getSnapshot();
+  // Lazily fetch the process table once across all idle sessions instead of spawning `pgrep` per session
+  let childrenByPpidPromise = null;
+  const getChildrenByPpid = () => {
+    if (!childrenByPpidPromise) {
+      childrenByPpidPromise = execFileAsync('ps', ['-eo', 'pid=,ppid=,comm='], { timeout: 1500 })
+        .then(({ stdout }) => {
+          const map = new Map();
+          for (const line of stdout.split('\n')) {
+            const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+            if (!m) continue;
+            const ppid = Number(m[2]);
+            const comm = path.basename(m[3].trim());
+            if (!map.has(ppid)) map.set(ppid, []);
+            map.get(ppid).push(comm);
+          }
+          return map;
+        })
+        .catch(() => new Map());
+    }
+    return childrenByPpidPromise;
+  };
+
   await Promise.all(
     sessions.map(async (sess) => {
-      if (sess.suspended) return;
+      if (sess.suspended || sess.kind === 'server') return;
       try {
         const captured = await captureSessionPane(sess.tmuxName, {
           lines: 25,
@@ -1005,25 +1148,25 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
             ) ||
             (Array.isArray(sess.panes) &&
               sess.panes.some(
-                (p) => p.paneId !== target && !/^(?:zsh|bash|fish|agy)$/i.test(p.command || '')
+                (p) => p.paneId !== target && !/^(?:zsh|bash|fish|agy|codex)$/i.test(p.command || '')
               ));
 
           if (!hasBg) {
             try {
-              const { driver, id } = await resolveSessionTarget(sess.tmuxName);
-              const panePid = await driver.getPanePid(id, target);
+              const matchedPane = Array.isArray(sess.panes)
+                ? sess.panes.find((p) => p.paneId === target) || sess.panes.find((p) => p.active) || sess.panes[0]
+                : null;
+              let panePid = matchedPane?.pid || null;
+              if (!panePid) {
+                const { driver, id } = await resolveSessionTarget(sess.tmuxName);
+                panePid = await driver.getPanePid(id, target);
+              }
               if (panePid) {
-                const { stdout: kids } = await execFileAsync('pgrep', ['-P', String(panePid), '-l'], {
-                  timeout: 1000,
-                }).catch(() => ({ stdout: '' }));
-                hasBg = kids
-                  .split('\n')
-                  .map((l) => l.trim())
-                  .filter(Boolean)
-                  .some((l) => {
-                    const proc = l.split(/\s+/).slice(1).join(' ');
-                    return proc && !/^(?:agy|zsh|bash|fish|caffeinate)$/i.test(proc);
-                  });
+                const childrenMap = await getChildrenByPpid();
+                const kids = childrenMap.get(panePid) || [];
+                hasBg = kids.some(
+                  (proc) => proc && !/^(?:agy|codex|zsh|bash|fish|caffeinate)$/i.test(proc)
+                );
               }
             } catch {
               // ignore
@@ -1444,6 +1587,7 @@ export async function adoptExternalTmuxSession(tmuxName, projectId = null) {
         : 'shell',
     createdAt: new Date().toISOString(),
   });
+  invalidateSessionListCache();
   return meta;
 }
 
@@ -1451,7 +1595,9 @@ export async function killExternalTmuxSession(tmuxName) {
   if (!tmuxName || tmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Refusing to kill KLI session via external endpoint');
   }
-  return tmuxBackend.killExternalSession(tmuxName);
+  const res = await tmuxBackend.killExternalSession(tmuxName);
+  invalidateSessionListCache();
+  return res;
 }
 
 export async function applyTmuxTheme(theme = 'dark') {

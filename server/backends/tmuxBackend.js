@@ -11,6 +11,7 @@ const TMUX_LIGHT_CONF = path.join(__dirname, '..', 'tmux', 'kli-tmux-light.conf'
 
 const SESSION_PREFIX = 'kli_';
 let currentTmuxTheme = 'dark';
+let themeConfApplied = false;
 
 export function getTmuxConfigPath() {
   return TMUX_CONF;
@@ -126,6 +127,7 @@ export async function sourceThemeConf() {
     if (currentTmuxTheme === 'light') {
       await execFileAsync('tmux', ['source-file', TMUX_LIGHT_CONF], { timeout: 2000 });
     }
+    themeConfApplied = true;
   } catch {
     // ignore
   }
@@ -160,7 +162,7 @@ export async function createSession({ name, cwd, launchCmd, env = {}, applyConf 
     }
   );
 
-  if (applyConf) {
+  if (applyConf && !themeConfApplied) {
     await sourceThemeConf();
   }
 
@@ -205,6 +207,7 @@ export async function recycleAllKliSessions() {
   if (otherSessions.length === 0) {
     try {
       await execFileAsync('tmux', ['kill-server'], { timeout: 4000 });
+      themeConfApplied = false;
       return { killedServer: true, killedSessions: kliSessions, preservedSessions: [] };
     } catch {
       // fall back to killing individual sessions
@@ -309,11 +312,11 @@ async function waitForPaneChildrenToExit(name, target, timeoutMs = 2500) {
         }
       }
     }
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 25));
   }
 
   // Brief settle delay for OS file/lock release before `codex resume --last` opens the session
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 80));
 }
 
 export async function restartSession(
@@ -511,6 +514,7 @@ export async function applyTheme(theme = 'dark') {
     if (currentTmuxTheme === 'light') {
       await execFileAsync('tmux', ['source-file', TMUX_LIGHT_CONF], { timeout: 2000 });
     }
+    themeConfApplied = true;
     const { stdout } = await execFileAsync('tmux', ['list-clients', '-F', '#{client_name}'], {
       timeout: 1500,
     });

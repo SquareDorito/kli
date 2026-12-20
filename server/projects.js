@@ -56,10 +56,23 @@ function readGitBranchFallback(dirPath) {
   return null;
 }
 
-export async function getGitInfo(dirPath) {
+const gitInfoCache = new Map(); // dirPath -> { value, ts }
+const GIT_INFO_CACHE_TTL_MS = 5000;
+
+export async function getGitInfo(dirPath, { forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = gitInfoCache.get(dirPath);
+    if (cached && now - cached.ts < GIT_INFO_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
+
   const exists = fs.existsSync(dirPath);
   if (!exists) {
-    return { exists: false, isGit: false, branch: null, dirtyCount: 0 };
+    const res = { exists: false, isGit: false, branch: null, dirtyCount: 0 };
+    gitInfoCache.set(dirPath, { value: res, ts: now });
+    return res;
   }
 
   let branch = readGitBranchFallback(dirPath);
@@ -67,28 +80,35 @@ export async function getGitInfo(dirPath) {
   let isGit = Boolean(branch);
 
   try {
-    const { stdout: branchOut } = await execFileAsync(
+    // Single git call for both branch name and dirty file count
+    const { stdout } = await execFileAsync(
       'git',
-      ['-C', dirPath, 'rev-parse', '--abbrev-ref', 'HEAD'],
+      ['-C', dirPath, 'status', '--porcelain=v2', '--branch'],
       { timeout: 1500 }
     );
-    branch = branchOut.trim() || branch;
     isGit = true;
-
-    const { stdout: statusOut } = await execFileAsync(
-      'git',
-      ['-C', dirPath, 'status', '--porcelain'],
-      { timeout: 1500 }
-    );
-    dirtyCount = statusOut
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean).length;
+    let oid = null;
+    for (const rawLine of stdout.split('\n')) {
+      const line = rawLine.trimEnd();
+      if (!line) continue;
+      if (line.startsWith('# branch.head ')) {
+        const h = line.slice('# branch.head '.length).trim();
+        if (h && h !== '(detached)') branch = h;
+      } else if (line.startsWith('# branch.oid ')) {
+        const o = line.slice('# branch.oid '.length).trim();
+        if (o && o !== '(initial)') oid = o.slice(0, 7);
+      } else if (!line.startsWith('#')) {
+        dirtyCount += 1;
+      }
+    }
+    if (!branch && oid) branch = oid;
   } catch {
     // Fallback to .git/HEAD if git binary is unavailable
   }
 
-  return { exists, isGit, branch, dirtyCount };
+  const res = { exists, isGit, branch, dirtyCount };
+  gitInfoCache.set(dirPath, { value: res, ts: Date.now() });
+  return res;
 }
 
 function loadRawProjects() {
@@ -259,7 +279,7 @@ export async function getGitDiff(projectPath) {
   if (!projectPath || !fs.existsSync(projectPath)) {
     throw new Error('Project path does not exist');
   }
-  const git = await getGitInfo(projectPath);
+  const git = await getGitInfo(projectPath, { forceRefresh: true });
   if (!git.isGit) {
     return { isGit: false, branch: null, files: [], diff: '' };
   }

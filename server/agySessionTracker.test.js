@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  discoverLiveAgyMappings,
   mergeAgyMappingIntoMeta,
   parseLsofPresenceOutput,
   parsePsTreeOutput,
@@ -115,4 +116,41 @@ test('mergeAgyMappingIntoMeta updates dynamically on /resume or /new and is idem
   assert.equal(switched.nextMeta.agyConversationId, CONV_C);
   assert.equal(switched.nextMeta.agyWindows['%3'].conversationId, CONV_C);
   assert.equal(switched.nextMeta.agyMappingSource, 'hook');
+});
+
+test('discoverLiveAgyMappings uses targeted lsof -p and skips lsof when no agy pids exist', async () => {
+  const calls = [];
+  const fakeExec = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'ps') return { stdout: '32193 1 zsh\n32211 32193 /Users/knoh/.local/bin/agy\n' };
+    if (cmd === 'tmux') return { stdout: 'kli_kli_5c9f\t@1\t1\tzsh\t%3\t32193\t1\t1\n' };
+    if (cmd === 'lsof') {
+      return {
+        stdout: `p32211\ncagy\nf98\nn/Users/knoh/.gemini/antigravity-cli/presence/${CONV_A}.lock\n`,
+      };
+    }
+    return { stdout: '' };
+  };
+
+  const res = await discoverLiveAgyMappings({ execFileAsync: fakeExec });
+  assert.equal(res.entries.length, 1);
+  assert.equal(res.bySession.get('kli_kli_5c9f').primary.conversationId, CONV_A);
+  const lsofCall = calls.find(([cmd]) => cmd === 'lsof');
+  assert.ok(lsofCall);
+  assert.ok(lsofCall[1].includes('-p'));
+  assert.ok(lsofCall[1].includes('32211'));
+  assert.ok(!lsofCall[1].includes('+D'));
+
+  // Zero agy PIDs -> lsof should not be called at all
+  const noAgyCalls = [];
+  const resEmpty = await discoverLiveAgyMappings({
+    execFileAsync: async (cmd, args) => {
+      noAgyCalls.push(cmd);
+      if (cmd === 'ps') return { stdout: '100 1 zsh\n' };
+      if (cmd === 'tmux') return { stdout: 'kli_codex_1\t@1\t1\tzsh\t%1\t100\t1\t1\n' };
+      return { stdout: '' };
+    },
+  });
+  assert.equal(resEmpty.entries.length, 0);
+  assert.ok(!noAgyCalls.includes('lsof'));
 });

@@ -24,6 +24,8 @@ import {
 import {
   checkEnvironment,
   listTmuxSessions,
+  getSessionMeta,
+  hasActiveKindInMeta,
   createTmuxSession,
   renameTmuxSession,
   setCodexCompactTokenLimit,
@@ -211,11 +213,21 @@ app.get('/api/health', async (_req, res) => {
   res.json({ ok: true, env, tmuxConf: getTmuxConfigPath() });
 });
 
+let lastReconcileAt = 0;
+const RECONCILE_MIN_INTERVAL_MS = 10_000;
+
 // Projects
-app.get('/api/projects', async (_req, res) => {
+app.get('/api/projects', async (req, res) => {
   try {
     const [projects, sessions] = await Promise.all([listProjects(), listTmuxSessions()]);
-    await reconcileSessionStatuses(sessions, usageTracker);
+    const skipReconcile = req.query.reconcile === '0' || req.query.reconcile === 'false';
+    const now = Date.now();
+    if (!skipReconcile && now - lastReconcileAt >= RECONCILE_MIN_INTERVAL_MS) {
+      lastReconcileAt = now;
+      await reconcileSessionStatuses(sessions, usageTracker);
+    } else if (typeof usageTracker.pruneSessions === 'function') {
+      usageTracker.pruneSessions(sessions.map((s) => s.tmuxName));
+    }
     res.json({ projects, sessions, usage: usageTracker.getSnapshot() });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1154,8 +1166,8 @@ wss.on('connection', async (ws, _request, url) => {
     return;
   }
 
-  const attachedSession = (await listTmuxSessions()).find((s) => s.tmuxName === tmuxName);
-  const isCodex = attachedSession?.kind === 'codex';
+  const attachedMeta = getSessionMeta(tmuxName);
+  const isCodex = attachedMeta?.kind === 'codex';
   const attachedAt = Date.now();
   let lastResizeAt = 0;
   const isRepaintBurst = () => {
@@ -1333,19 +1345,20 @@ server.listen(PORT, () => {
   })();
   void bootPromise;
 
-  const quotaPollMs = Number(process.env.KLI_QUOTA_POLL_MS ?? 60_000);
+  const quotaPollMs = Number(process.env.KLI_QUOTA_POLL_MS ?? 180_000);
   if (Number.isFinite(quotaPollMs) && quotaPollMs > 0) {
-    setTimeout(() => {
+    const pollQuota = () => {
+      if (!hasActiveKindInMeta('agy')) return;
       refreshQuotaFromAgy().catch(() => {});
-    }, 2000);
-    setInterval(() => {
-      refreshQuotaFromAgy().catch(() => {});
-    }, quotaPollMs);
+    };
+    setTimeout(pollQuota, 3000);
+    setInterval(pollQuota, quotaPollMs);
   }
 
   const contextPollMs = Number(process.env.KLI_CONTEXT_POLL_MS ?? 15_000);
   if (Number.isFinite(contextPollMs) && contextPollMs > 0) {
     const pollContexts = async () => {
+      if (!hasActiveKindInMeta('agy')) return;
       try {
         await syncLiveAgySessionMappings();
         const live = await listTmuxSessions();
@@ -1363,6 +1376,7 @@ server.listen(PORT, () => {
   }
 
   const pollCodex = async () => {
+    if (!hasActiveKindInMeta('codex')) return;
     try {
       const sessions = await collectCodexUsage();
       for (const [name, usage] of Object.entries(sessions)) usageTracker.updateCodexUsage(name, usage);
