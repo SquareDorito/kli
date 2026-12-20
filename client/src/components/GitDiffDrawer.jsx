@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   GitBranch,
+  GitCommitHorizontal,
   GitPullRequest,
   RefreshCw,
   X,
@@ -29,12 +30,17 @@ export default function GitDiffDrawer({
   const [refreshingGh, setRefreshingGh] = useState(false);
   const [error, setError] = useState(null);
 
+  const workerInfo = activeSession ? githubStatus?.workers?.[activeSession.tmuxName] : null;
+  const wGit = workerInfo?.git?.isGit ? workerInfo.git : null;
+  const workerCwd = wGit?.cwd || '';
+
   const loadDiff = useCallback(async () => {
     if (!project?.id) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/git-diff`);
+      const qs = workerCwd ? `?cwd=${encodeURIComponent(workerCwd)}` : '';
+      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/git-diff${qs}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load git diff');
       setData(json);
@@ -43,13 +49,13 @@ export default function GitDiffDrawer({
     } finally {
       setLoading(false);
     }
-  }, [project?.id]);
+  }, [project?.id, workerCwd]);
 
   useEffect(() => {
     if (open && project?.id) {
       loadDiff();
     }
-  }, [open, project?.id, loadDiff]);
+  }, [open, project?.id, activeSession?.tmuxName, loadDiff]);
 
   const handleRefreshAll = async () => {
     setRefreshingGh(true);
@@ -99,8 +105,6 @@ export default function GitDiffDrawer({
 
   if (!open) return null;
 
-  const workerInfo = activeSession ? githubStatus?.workers?.[activeSession.tmuxName] : null;
-  const wGit = workerInfo?.git?.isGit ? workerInfo.git : null;
   const wGh = workerInfo?.github || null;
   const ghCfg = githubStatus?.config || {
     enabled: true,
@@ -110,6 +114,9 @@ export default function GitDiffDrawer({
   };
   const ciEvents = githubStatus?.events || [];
   const diffLines = (data?.diff || '').split('\n');
+  const totalAdditions = data?.additions || 0;
+  const totalDeletions = data?.deletions || 0;
+  const recentCommits = data?.recentCommits || [];
 
   const renderCheckIcon = (state) => {
     if (state === 'passing') return <CheckCircle2 size={12} color="var(--accent-sage)" />;
@@ -164,10 +171,18 @@ export default function GitDiffDrawer({
                   </span>
                 )}
               </div>
-              <div className="gh-card-sub">
-                {wGit.dirtyCount === 0
-                  ? 'Working tree clean'
-                  : `${wGit.dirtyCount} dirty (${wGit.stagedCount} staged · ${wGit.unstagedCount} modified · ${wGit.untrackedCount} untracked)`}
+              <div className="gh-card-sub gh-summary-row">
+                <span>
+                  {wGit.dirtyCount === 0
+                    ? 'Working tree clean'
+                    : `${wGit.dirtyCount} dirty (${wGit.stagedCount} staged · ${wGit.unstagedCount} modified · ${wGit.untrackedCount} untracked)`}
+                </span>
+                {(totalAdditions > 0 || totalDeletions > 0) && (
+                  <span className="git-diffstat-pill" title="Uncommitted line additions / deletions">
+                    <span className="git-stat-add">+{totalAdditions}</span>
+                    <span className="git-stat-del">-{totalDeletions}</span>
+                  </span>
+                )}
               </div>
 
               {wGh?.pr && (
@@ -329,9 +344,33 @@ export default function GitDiffDrawer({
           <div className="drawer-empty">Not a git repository.</div>
         ) : (
           <>
+            {recentCommits.length > 0 && (
+              <div className="drawer-section">
+                <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <GitCommitHorizontal size={12} color="var(--accent-primary)" />
+                  <span>Latest Commits</span>
+                </div>
+                <div className="git-commits-list">
+                  {recentCommits.map((c) => (
+                    <div key={c.sha} className="git-commit-row" title={`${c.sha} · ${c.subject} (${c.author})`}>
+                      <code className="git-commit-sha">{c.sha}</code>
+                      <span className="git-commit-subject">{c.subject}</span>
+                      {c.relativeTime && <span className="git-commit-time">{c.relativeTime}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="drawer-section">
-              <div className="drawer-section-title">
-                Modified Files ({data.files?.length || 0})
+              <div className="drawer-section-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span>Modified Files ({data.files?.length || 0})</span>
+                {(totalAdditions > 0 || totalDeletions > 0) && (
+                  <span className="git-diffstat-pill">
+                    <span className="git-stat-add">+{totalAdditions}</span>
+                    <span className="git-stat-del">-{totalDeletions}</span>
+                  </span>
+                )}
               </div>
               {data.files?.length === 0 ? (
                 <div className="drawer-empty" style={{ padding: '8px 0' }}>
@@ -344,7 +383,7 @@ export default function GitDiffDrawer({
                       key={`${f.status}-${f.path}`}
                       type="button"
                       className="git-file-row"
-                      onClick={() => onPreviewFile?.(f.path, project.path)}
+                      onClick={() => onPreviewFile?.(f.path, workerCwd || project.path)}
                       title="Click to preview file"
                     >
                       <span className={`git-status-badge status-${f.status[0] === '?' ? 'U' : (f.status[0] || 'M')}`}>
@@ -352,6 +391,12 @@ export default function GitDiffDrawer({
                       </span>
                       <FileCode size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
                       <span className="git-file-path">{f.path}</span>
+                      {(f.additions > 0 || f.deletions > 0) && (
+                        <span className="git-file-stat">
+                          {f.additions > 0 && <span className="git-stat-add">+{f.additions}</span>}
+                          {f.deletions > 0 && <span className="git-stat-del">-{f.deletions}</span>}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>

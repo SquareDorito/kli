@@ -727,7 +727,9 @@ app.get('/api/projects/:id/git-diff', async (req, res) => {
   try {
     const proj = getProjectById(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
-    const diff = await getGitDiff(proj.path);
+    const reqCwd = req.query.cwd ? String(req.query.cwd).trim() : '';
+    const targetPath = reqCwd && fs.existsSync(reqCwd) ? reqCwd : proj.path;
+    const diff = await getGitDiff(targetPath);
     res.json(diff);
   } catch (err) {
     res.status(400).json({ error: err.message });

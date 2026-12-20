@@ -275,54 +275,121 @@ export function createDirectory(parentPath, folderName) {
   return browseDirectories(target);
 }
 
+function parseNumstatMap(stdout) {
+  const map = new Map();
+  for (const rawLine of String(stdout || '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const add = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
+    const del = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
+    const filePath = parts.slice(2).join('\t').trim();
+    const prev = map.get(filePath) || { additions: 0, deletions: 0 };
+    map.set(filePath, {
+      additions: prev.additions + add,
+      deletions: prev.deletions + del,
+    });
+  }
+  return map;
+}
+
 export async function getGitDiff(projectPath) {
   if (!projectPath || !fs.existsSync(projectPath)) {
     throw new Error('Project path does not exist');
   }
   const git = await getGitInfo(projectPath, { forceRefresh: true });
   if (!git.isGit) {
-    return { isGit: false, branch: null, files: [], diff: '' };
+    return {
+      isGit: false,
+      branch: null,
+      dirtyCount: 0,
+      additions: 0,
+      deletions: 0,
+      recentCommits: [],
+      files: [],
+      diff: '',
+    };
   }
 
-  let files = [];
-  let diff = '';
-  try {
-    const { stdout: statusOut } = await execFileAsync(
-      'git',
-      ['-C', projectPath, 'status', '--porcelain'],
-      { timeout: 3000 }
-    );
-    files = statusOut
-      .split('\n')
-      .filter((l) => l.trim())
-      .map((line) => ({
-        status: line.slice(0, 2).trim() || 'M',
-        path: line.slice(3).trim(),
-      }));
-  } catch {
-    files = [];
-  }
-
-  try {
-    const [{ stdout: unstaged }, { stdout: staged }] = await Promise.all([
+  const [statusRes, unstagedRes, stagedRes, unstagedStatRes, stagedStatRes, logRes] =
+    await Promise.all([
+      execFileAsync('git', ['-C', projectPath, 'status', '--porcelain'], { timeout: 3000 }).catch(
+        () => ({ stdout: '' })
+      ),
       execFileAsync('git', ['-C', projectPath, 'diff', '--no-color'], {
         timeout: 4000,
         maxBuffer: 512 * 1024,
-      }),
+      }).catch(() => ({ stdout: '' })),
       execFileAsync('git', ['-C', projectPath, 'diff', '--cached', '--no-color'], {
         timeout: 4000,
         maxBuffer: 512 * 1024,
-      }),
+      }).catch(() => ({ stdout: '' })),
+      execFileAsync('git', ['-C', projectPath, 'diff', '--numstat'], { timeout: 3000 }).catch(
+        () => ({ stdout: '' })
+      ),
+      execFileAsync('git', ['-C', projectPath, 'diff', '--cached', '--numstat'], {
+        timeout: 3000,
+      }).catch(() => ({ stdout: '' })),
+      execFileAsync(
+        'git',
+        ['-C', projectPath, 'log', '-n', '3', '--pretty=format:%h%x1f%s%x1f%cr%x1f%an'],
+        { timeout: 3000 }
+      ).catch(() => ({ stdout: '' })),
     ]);
-    diff = [staged, unstaged].filter(Boolean).join('\n').slice(0, 200_000);
-  } catch {
-    diff = '';
+
+  const numstatByFile = parseNumstatMap(
+    `${stagedStatRes.stdout || ''}\n${unstagedStatRes.stdout || ''}`
+  );
+
+  let additions = 0;
+  let deletions = 0;
+  for (const counts of numstatByFile.values()) {
+    additions += counts.additions;
+    deletions += counts.deletions;
   }
+
+  const files = (statusRes.stdout || '')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((line) => {
+      const filePath = line.slice(3).trim();
+      const stat = numstatByFile.get(filePath) || { additions: 0, deletions: 0 };
+      return {
+        status: line.slice(0, 2).trim() || 'M',
+        path: filePath,
+        additions: stat.additions,
+        deletions: stat.deletions,
+      };
+    });
+
+  const recentCommits = (logRes.stdout || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, subject, relativeTime, author] = line.split('\x1f');
+      return {
+        sha: sha || '',
+        subject: subject || '',
+        relativeTime: relativeTime || '',
+        author: author || '',
+      };
+    })
+    .filter((c) => c.sha);
+
+  const diff = [stagedRes.stdout, unstagedRes.stdout]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 200_000);
 
   return {
     isGit: true,
     branch: git.branch,
     dirtyCount: files.length,
+    additions,
+    deletions,
+    recentCommits,
     files,
     diff,
   };

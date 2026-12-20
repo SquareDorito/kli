@@ -2795,9 +2795,75 @@ button.tracker-card:hover {
   animation: kliSpin 0.9s linear infinite;
 }
 
-.worker-git-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; }
-.worker-git-info span { overflow: hidden; text-overflow: ellipsis; }
-.worker-git-info a { color: var(--accent-primary); }
+.gh-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.git-diffstat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+.git-file-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.git-stat-add {
+  color: var(--accent-sage);
+}
+.git-stat-del {
+  color: var(--accent-coral);
+}
+.git-commits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+.git-commit-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.git-commit-sha {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+.git-commit-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.git-commit-time {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
 
 .compaction-dialog {
   padding: 0;
