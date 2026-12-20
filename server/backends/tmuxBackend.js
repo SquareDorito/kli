@@ -234,6 +234,88 @@ export async function resolveTargetPane(tmuxName, preferAgy = false) {
   return tmuxName;
 }
 
+async function getDescendantPids(rootPid) {
+  if (!Number.isFinite(rootPid) || rootPid <= 1) return [];
+  try {
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', 'pid=,ppid='], { timeout: 2000 });
+    const childrenByParent = new Map();
+    for (const line of stdout.split('\n')) {
+      const m = line.trim().match(/^(\d+)\s+(\d+)$/);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+      childrenByParent.get(ppid).push(pid);
+    }
+    const descendants = [];
+    const queue = [...(childrenByParent.get(rootPid) || [])];
+    const seen = new Set([rootPid]);
+    while (queue.length > 0) {
+      const pid = queue.shift();
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      descendants.push(pid);
+      for (const child of childrenByParent.get(pid) || []) {
+        queue.push(child);
+      }
+    }
+    return descendants;
+  } catch {
+    return [];
+  }
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Gracefully terminates child processes (e.g. codex / agy) inside a tmux pane
+ * and waits for them to exit before `respawn-pane -k` launches a new process.
+ * Prevents Codex's "This conversation is open in another app" lock race on resume.
+ */
+async function waitForPaneChildrenToExit(name, target, timeoutMs = 2500) {
+  const panePid = await getPanePid(name, target);
+  if (!panePid) return;
+  const pids = await getDescendantPids(panePid);
+  if (pids.length === 0) return;
+
+  // Signal deepest children first so CLI processes flush state & release conversation locks cleanly
+  for (const pid of [...pids].reverse()) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // already exited
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  let escalated = false;
+  while (Date.now() < deadline) {
+    const alive = pids.filter(isPidAlive);
+    if (alive.length === 0) break;
+    if (!escalated && deadline - Date.now() < 500) {
+      escalated = true;
+      for (const pid of alive) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  // Brief settle delay for OS file/lock release before `codex resume --last` opens the session
+  await new Promise((r) => setTimeout(r, 150));
+}
+
 export async function restartSession(
   name,
   { cwd, launchCmd, preferAgy = true, targetPaneId = null, env = {} }
@@ -253,6 +335,7 @@ export async function restartSession(
   if (!target) {
     target = await resolveTargetPane(name, preferAgy);
   }
+  await waitForPaneChildrenToExit(name, target).catch(() => {});
   await execFileAsync(
     'tmux',
     ['respawn-pane', '-k', '-t', target, '-c', cwd, launchCmd],
