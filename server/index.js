@@ -1414,6 +1414,38 @@ server.listen(PORT, () => {
   setTimeout(pollCodex, 1500);
   setInterval(pollCodex, 15000);
 
+  // Server-side worker status reconciler so native clients (bypassing /ws/terminal)
+  // still receive live red/green/blue status transitions over /ws/events.
+  const statusReconcileMs = Number(process.env.KLI_STATUS_RECONCILE_MS ?? 5000);
+  if (Number.isFinite(statusReconcileMs) && statusReconcileMs > 0) {
+    let reconciling = false;
+    const pollStatuses = async () => {
+      if (reconciling) return;
+      if (!hasActiveKindInMeta('agy') && !hasActiveKindInMeta('codex')) return;
+      reconciling = true;
+      try {
+        const live = await listTmuxSessions();
+        const activeAgents = live.filter(
+          (s) => !s.suspended && ['agy', 'codex'].includes(s.kind || 'agy')
+        );
+        if (activeAgents.length > 0) {
+          lastReconcileAt = Date.now();
+          await reconcileSessionStatuses(activeAgents, usageTracker);
+        }
+      } catch {
+        // ignore transient capture errors
+      } finally {
+        reconciling = false;
+      }
+    };
+    setTimeout(() => {
+      pollStatuses().catch(() => {});
+    }, 4000);
+    setInterval(() => {
+      pollStatuses().catch(() => {});
+    }, statusReconcileMs);
+  }
+
   devLogMonitor.start();
   agyUpdater.start();
   githubMonitor.start();

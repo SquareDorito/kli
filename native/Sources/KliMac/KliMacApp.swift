@@ -1,0 +1,80 @@
+import AppKit
+import KliCore
+import SwiftUI
+
+@main
+struct KliMacApp: App {
+    @State private var store: KliStore
+
+    init() {
+        let savedURL = UserDefaults.standard.string(forKey: "kli-server-url")
+            .flatMap(URL.init(string:))
+            ?? URL(string: "http://127.0.0.1:3001")!
+        let savedToken = UserDefaults.standard.string(forKey: "kli-auth-token")
+            ?? ProcessInfo.processInfo.environment["KLI_AUTH_TOKEN"]
+        let kliStore = KliStore(config: KliServerConfig(baseURL: savedURL, authToken: savedToken))
+        _store = State(initialValue: kliStore)
+        KliTerminalTheme.configureGhostty(dark: true)
+        kliStore.start()
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
+
+    var body: some Scene {
+        WindowGroup("KLI") {
+            WorkspaceView(store: store)
+                .frame(minWidth: 900, minHeight: 580)
+        }
+        .commands {
+            CommandMenu("Workers") {
+                Button("Previous Worker") {
+                    store.stepWorker(delta: -1)
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.option])
+
+                Button("Next Worker") {
+                    store.stepWorker(delta: 1)
+                }
+                .keyboardShortcut(.downArrow, modifiers: [.option])
+
+                Divider()
+
+                Button("Refresh") {
+                    Task { await store.refresh(reconcile: true) }
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+            }
+        }
+
+        MenuBarExtra {
+            let live = store.visibleWorkers.filter { !$0.isSuspended }
+            if live.isEmpty {
+                Text("No live workers")
+            } else {
+                ForEach(live) { sess in
+                    Button("[\(sess.providerTag)] \(sess.label)") {
+                        store.selectSession(sess.tmuxName)
+                        NSApplication.shared.activate(ignoringOtherApps: true)
+                    }
+                }
+            }
+            Divider()
+            Button("Refresh") {
+                Task { await store.refresh(reconcile: true) }
+            }
+            Button("Quit KLI") {
+                NSApplication.shared.terminate(nil)
+            }
+        } label: {
+            Image(systemName: menuBarSymbol(for: store.aggregateStatus))
+        }
+    }
+
+    private func menuBarSymbol(for status: String) -> String {
+        switch status {
+        case "red": "exclamationmark.circle.fill"
+        case "green": "bolt.circle.fill"
+        case "blue": "checkmark.circle.fill"
+        default: "terminal.fill"
+        }
+    }
+}
