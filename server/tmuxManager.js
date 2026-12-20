@@ -24,7 +24,7 @@ export function isAgentWorkerKind(kind) {
   const k = kind || 'agy';
   return k === 'agy' || k === 'codex';
 }
-const WORKER_CODENAMES = [
+export const WORKER_CODENAMES = [
   'atlas', 'vega', 'nova', 'pulse', 'orion', 'flux', 'spark', 'echo',
   'zenith', 'kestrel', 'cobalt', 'cipher', 'lyra', 'rigel', 'draco', 'helix',
   'quill', 'stride', 'beacon', 'prism', 'apex', 'nimbus', 'vertex', 'solis',
@@ -511,6 +511,7 @@ export async function createTmuxSession({
     backend: chosenBackend,
     ...(rexSessionId ? { rexSessionId } : {}),
     label: workerLabel,
+    labelSource: label && label.trim() ? 'manual' : 'default',
     projectId: projectId || null,
     projectPath: cwd,
     kind,
@@ -577,7 +578,11 @@ export function setCodexCompactTokenLimit(tmuxName, input) {
   });
 }
 
-export async function renameTmuxSession(tmuxName, label, { concise = false } = {}) {
+export async function renameTmuxSession(
+  tmuxName,
+  label,
+  { concise = false, source = 'manual' } = {}
+) {
   if (!tmuxName || !tmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Invalid KLI session name');
   }
@@ -598,7 +603,7 @@ export async function renameTmuxSession(tmuxName, label, { concise = false } = {
     }
   }
 
-  const updated = updateSessionMeta(tmuxName, { label: finalLabel });
+  const updated = updateSessionMeta(tmuxName, { label: finalLabel, labelSource: source });
   if (updated?.backend === 'rex' && updated?.rexSessionId) {
     await rexBackend.renameSession(updated.rexSessionId, finalLabel);
   }

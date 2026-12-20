@@ -625,7 +625,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result = await kliRequest(
           'PATCH',
           `/api/sessions/${encodeURIComponent(targetName)}`,
-          { label: args.label, concise: true }
+          { label: args.label, concise: true, source: 'mcp' }
         );
         break;
       }

@@ -80,7 +80,8 @@ import {
   verifyToken,
 } from './auth.js';
 import { usageTracker } from './usageTracker.js';
-import { collectCodexUsage } from './codexUsage.js';
+import { collectCodexUsage, listCodexSessionRollouts } from './codexUsage.js';
+import { autoNameWorkers } from './workerAutoNamer.js';
 import { devLogMonitor } from './devLogMonitor.js';
 import { agyUpdater } from './agyUpdater.js';
 import { githubMonitor } from './githubMonitor.js';
@@ -535,8 +536,15 @@ app.patch('/api/sessions/:tmuxName/codex-compaction', (req, res) => {
 
 app.patch('/api/sessions/:tmuxName', async (req, res) => {
   try {
+    const source =
+      typeof req.body?.source === 'string' && req.body.source.trim()
+        ? req.body.source.trim()
+        : req.body?.concise
+          ? 'mcp'
+          : 'manual';
     const updated = await renameTmuxSession(req.params.tmuxName, req.body?.label, {
       concise: Boolean(req.body?.concise),
+      source,
     });
     broadcastEvent({
       type: 'session-renamed',
@@ -1363,6 +1371,13 @@ server.listen(PORT, () => {
         await syncLiveAgySessionMappings();
         const live = await listTmuxSessions();
         await usageTracker.syncAgyContexts(live);
+        await autoNameWorkers({
+          sessions: live.filter((s) => (s.kind || 'agy') === 'agy'),
+          getMetaFn: getSessionMeta,
+          renameFn: renameTmuxSession,
+          onRenamed: ({ tmuxName, label }) =>
+            broadcastEvent({ type: 'session-renamed', tmuxName, label }),
+        });
       } catch {
         // ignore transient sync errors
       }
@@ -1378,8 +1393,20 @@ server.listen(PORT, () => {
   const pollCodex = async () => {
     if (!hasActiveKindInMeta('codex')) return;
     try {
-      const sessions = await collectCodexUsage();
+      const rollouts = await listCodexSessionRollouts();
+      const sessions = await collectCodexUsage(rollouts);
       for (const [name, usage] of Object.entries(sessions)) usageTracker.updateCodexUsage(name, usage);
+      if (rollouts.length > 0) {
+        const live = await listTmuxSessions();
+        await autoNameWorkers({
+          sessions: live.filter((s) => s.kind === 'codex'),
+          codexRollouts: rollouts,
+          getMetaFn: getSessionMeta,
+          renameFn: renameTmuxSession,
+          onRenamed: ({ tmuxName, label }) =>
+            broadcastEvent({ type: 'session-renamed', tmuxName, label }),
+        });
+      }
     } catch { /* tmux or Codex may not be running. */ }
   };
   setTimeout(pollCodex, 1500);

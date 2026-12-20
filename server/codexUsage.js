@@ -10,7 +10,7 @@ export function parseCodexThreadIdFromPath(filename) {
   return m ? m[1] : null;
 }
 
-async function listCodexSessionRollouts(execImpl = run) {
+export async function listCodexSessionRollouts(execImpl = run) {
   const [panes, processes] = await Promise.all([
     execImpl('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}']),
     execImpl('ps', ['-A', '-o', 'pid=,ppid=,comm=']),
@@ -131,8 +131,10 @@ export function parseCodexUsage(text) {
   return null;
 }
 
-export async function collectCodexUsage() {
-  const entries = await listCodexSessionRollouts();
+export async function collectCodexUsage(preFetchedEntries = null) {
+  const entries = Array.isArray(preFetchedEntries)
+    ? preFetchedEntries
+    : await listCodexSessionRollouts();
   const result = {};
   await Promise.all(
     entries.map(async ({ session, filename }) => {
