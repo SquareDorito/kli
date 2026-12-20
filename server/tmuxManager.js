@@ -19,6 +19,11 @@ const SESSIONS_META_FILE = path.join(DATA_DIR, 'sessions.json');
 const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
 
 const SESSION_PREFIX = 'kli_';
+
+export function isAgentWorkerKind(kind) {
+  const k = kind || 'agy';
+  return k === 'agy' || k === 'codex';
+}
 const WORKER_CODENAMES = [
   'atlas', 'vega', 'nova', 'pulse', 'orion', 'flux', 'spark', 'echo',
   'zenith', 'kestrel', 'cobalt', 'cipher', 'lyra', 'rigel', 'draco', 'helix',
@@ -527,6 +532,7 @@ export async function wakeTmuxSession(tmuxName) {
   const cwd =
     meta.projectPath && fs.existsSync(meta.projectPath) ? meta.projectPath : process.cwd();
   const kind = meta.kind || 'agy';
+  const isAgent = isAgentWorkerKind(kind);
   const backend = getBackendForMeta(meta);
 
   const { launchScript, tmuxCommand } = await buildLaunchSpec({
@@ -536,7 +542,7 @@ export async function wakeTmuxSession(tmuxName) {
     mode: meta.mode || 'auto',
     effort: meta.effort || 'medium',
     sandbox: Boolean(meta.sandbox),
-    continueLast: kind === 'agy',
+    continueLast: isAgent,
     resumeConversationId: kind === 'agy' ? meta.agyConversationId || '' : '',
     codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
     customCommand: meta.customCommand || '',
@@ -585,13 +591,13 @@ export async function wakeTmuxSession(tmuxName) {
 
 export async function suspendIdleWorkers({ excludeTmuxName = null, usageTracker = null } = {}) {
   const sessions = await listTmuxSessions();
-  const liveAgy = sessions.filter((s) => (s.kind || 'agy') === 'agy' && !s.suspended);
+  const liveAgents = sessions.filter((s) => isAgentWorkerKind(s.kind) && !s.suspended);
   const snap = usageTracker ? usageTracker.getSnapshot() : null;
 
   const suspended = [];
   const skipped = [];
 
-  for (const sess of liveAgy) {
+  for (const sess of liveAgents) {
     if (excludeTmuxName && sess.tmuxName === excludeTmuxName) {
       skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'active' });
       continue;
@@ -669,6 +675,7 @@ export async function restartTmuxSession(tmuxName) {
     process.cwd();
 
   const kind = meta.kind || 'agy';
+  const isAgent = isAgentWorkerKind(kind);
   const resumeConversationId = kind === 'agy' ? meta.agyConversationId || '' : '';
 
   const { launchScript, tmuxCommand } = await buildLaunchSpec({
@@ -678,7 +685,7 @@ export async function restartTmuxSession(tmuxName) {
     mode: meta.mode || 'auto',
     effort: meta.effort || 'medium',
     sandbox: Boolean(meta.sandbox),
-    continueLast: kind === 'agy',
+    continueLast: isAgent,
     resumeConversationId,
     codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
     customCommand: meta.customCommand || '',
@@ -737,7 +744,7 @@ export async function restartAllAgyWorkers({
 } = {}) {
   await tmuxBackend.sourceThemeConf();
   const sessions = await listTmuxSessions();
-  const agySessions = sessions.filter((s) => (s.kind || 'agy') === 'agy');
+  const agentSessions = sessions.filter((s) => isAgentWorkerKind(s.kind));
   const snap = usageTracker ? usageTracker.getSnapshot() : null;
   const excludeSet = excludeTmuxNames ? new Set(excludeTmuxNames) : null;
 
@@ -745,7 +752,7 @@ export async function restartAllAgyWorkers({
   const skipped = [];
   const failed = [];
 
-  for (const sess of agySessions) {
+  for (const sess of agentSessions) {
     if (excludeSet?.has(sess.tmuxName)) {
       skipped.push({ tmuxName: sess.tmuxName, label: sess.label, reason: 'just_recreated' });
       continue;
@@ -763,7 +770,7 @@ export async function restartAllAgyWorkers({
     }
   }
 
-  return { restarted, skipped, failed, totalAgy: agySessions.length };
+  return { restarted, skipped, failed, totalAgy: agentSessions.length };
 }
 
 let restoreInFlight = null;
@@ -817,6 +824,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
             ? meta.projectPath
             : process.cwd();
         const kind = meta.kind || 'agy';
+        const isAgent = isAgentWorkerKind(kind);
         const backend = getBackendForMeta(meta);
 
         const { launchScript, tmuxCommand } = await buildLaunchSpec({
@@ -826,7 +834,7 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           mode: meta.mode || 'auto',
           effort: meta.effort || 'medium',
           sandbox: Boolean(meta.sandbox),
-          continueLast: kind === 'agy' ? Boolean(continueLast) : false,
+          continueLast: isAgent ? Boolean(continueLast) : false,
           resumeConversationId: kind === 'agy' && continueLast ? meta.agyConversationId || '' : '',
           codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
           customCommand: meta.customCommand || '',
@@ -1384,7 +1392,11 @@ export async function adoptExternalTmuxSession(tmuxName, projectId = null) {
     label: tmuxName,
     projectId: projectId || null,
     projectPath: currentPath || process.cwd(),
-    kind: /agy/i.test(currentCommand || '') ? 'agy' : 'shell',
+    kind: /codex/i.test(currentCommand || '')
+      ? 'codex'
+      : /agy/i.test(currentCommand || '')
+        ? 'agy'
+        : 'shell',
     createdAt: new Date().toISOString(),
   });
   return meta;

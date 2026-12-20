@@ -132,7 +132,7 @@ const TOOLS = [
         projectId: { type: 'string', description: 'KLI project ID (from kli_list_projects)' },
         projectPath: { type: 'string', description: 'Optional directory path if not using projectId' },
         label: { type: 'string', description: 'Short worker label' },
-        kind: { type: 'string', enum: ['agy', 'shell'], default: 'agy' },
+        kind: { type: 'string', enum: ['agy', 'codex', 'shell'], default: 'agy' },
         model: { type: 'string', description: 'Optional agy model override' },
         mode: { type: 'string', enum: ['auto', 'plan', 'accept-edits'], default: 'auto' },
         effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'medium' },

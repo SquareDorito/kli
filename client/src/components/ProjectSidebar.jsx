@@ -131,7 +131,7 @@ export default function ProjectSidebar({
         <span>Projects</span>
         <span className="sidebar-section-meta">
           <span>{sessions.filter((s) => !s.suspended).length} live</span>
-          {sessions.filter((s) => !s.suspended && (s.kind || 'agy') === 'agy').length >= 2 && (
+          {sessions.filter((s) => !s.suspended && ['agy', 'codex'].includes(s.kind || 'agy')).length >= 2 && (
             <button
               type="button"
               className="sidebar-sleep-btn"
@@ -388,9 +388,11 @@ export default function ProjectSidebar({
                           {sess.paneCount > 1 && !sess.suspended && (
                             <span
                               className="session-pane-tag"
-                              title={`${sess.paneCount} tmux panes (${sess.agyPaneCount || 0} running agy)`}
+                              title={`${sess.paneCount} tmux panes (${sess.agyPaneCount || 0} running agent)`}
                             >
-                              {sess.agyPaneCount > 0 ? `${sess.agyPaneCount}agy/` : ''}
+                              {sess.agyPaneCount > 0
+                                ? `${sess.agyPaneCount}${sess.kind === 'codex' ? 'cdx' : 'agy'}/`
+                                : ''}
                               {sess.paneCount}p
                             </span>
                           )}
@@ -399,9 +401,11 @@ export default function ProjectSidebar({
                               sleep
                             </span>
                           ) : (
-                            <span className="session-mode-tag">{sess.mode || 'auto'}</span>
+                            <span className="session-mode-tag">
+                              {sess.kind === 'codex' ? 'codex' : sess.mode || 'auto'}
+                            </span>
                           )}
-                          {!sess.suspended && (sess.kind || 'agy') === 'agy' && (
+                          {!sess.suspended && ['agy', 'codex'].includes(sess.kind || 'agy') && (
                             <button
                               type="button"
                               className="mini-icon-btn"

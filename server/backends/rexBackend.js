@@ -246,7 +246,7 @@ export async function listSessions(metaAll = {}, { forceRefresh = false } = {}) 
       );
 
       const activePane = panes.find((p) => p.active) || panes[0] || null;
-      const agyPanes = panes.filter((p) => /agy/i.test(p.command));
+      const agyPanes = panes.filter((p) => /agy|codex/i.test(p.command));
       const appClients = (inspectData?.clients || []).filter(
         (c) => c.connection_state === 'connected' && c.info?.kind === 'app'
       );
@@ -373,9 +373,9 @@ export async function resolveBlockId(rexSessionId, { paneId = null, preferAgy = 
     const withProc = await Promise.all(
       blocks.map(async (b) => ({ ...b, proc: await getBlockProcessInfo(b.blockId) }))
     );
-    const activeAgy = withProc.find((b) => b.active && /agy/i.test(b.proc.command));
+    const activeAgy = withProc.find((b) => b.active && /agy|codex/i.test(b.proc.command));
     if (activeAgy) return activeAgy.blockId;
-    const anyAgy = withProc.find((b) => /agy/i.test(b.proc.command));
+    const anyAgy = withProc.find((b) => /agy|codex/i.test(b.proc.command));
     if (anyAgy) return anyAgy.blockId;
   }
 

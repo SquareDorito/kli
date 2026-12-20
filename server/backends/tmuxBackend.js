@@ -83,7 +83,7 @@ export async function listSessions(metaAll = {}) {
         const [name, created, attached, windows, currentPath, currentCommand] = line.split('\t');
         const meta = metaAll[name] || {};
         const panes = panesMap.get(name) || [];
-        const agyPanes = panes.filter((p) => /agy/i.test(p.command));
+        const agyPanes = panes.filter((p) => /agy|codex/i.test(p.command));
         return {
           tmuxName: name,
           backend: 'tmux',
@@ -224,9 +224,9 @@ export async function resolveTargetPane(tmuxName, preferAgy = false) {
   try {
     const panesMap = await listPanesBySession();
     const panes = panesMap.get(tmuxName) || [];
-    const activeAgy = panes.find((p) => p.active && /agy/i.test(p.command));
+    const activeAgy = panes.find((p) => p.active && /agy|codex/i.test(p.command));
     if (activeAgy) return activeAgy.paneId;
-    const anyAgy = panes.find((p) => /agy/i.test(p.command));
+    const anyAgy = panes.find((p) => /agy|codex/i.test(p.command));
     if (anyAgy) return anyAgy.paneId;
   } catch {
     // fallback to session target

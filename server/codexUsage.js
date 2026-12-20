@@ -14,11 +14,29 @@ export function parseCodexUsage(text) {
       const window = info?.model_context_window;
       const limits = payload.rate_limits;
       const result = {};
-      if (last && window > 0 && Number.isFinite(last.total_tokens)) result.context = Math.min(100, Math.round(last.total_tokens / window * 100));
+      if (last && window > 0 && Number.isFinite(last.total_tokens)) {
+        result.context = Math.min(100, Math.round((last.total_tokens / window) * 100));
+        result.contextTokens = last.total_tokens;
+        result.contextWindowTokens = window;
+      }
+      const total = info?.total_token_usage;
+      if (total && Number.isFinite(total.total_tokens)) {
+        result.totalTokens = total.total_tokens;
+      }
       for (const limit of [limits?.primary, limits?.secondary]) {
         if (!Number.isFinite(limit?.used_percent)) continue;
-        if (limit.window_minutes === 300) result.fiveHour = limit.used_percent;
-        if (limit.window_minutes === 10080) result.weekly = limit.used_percent;
+        if (limit.window_minutes === 300) {
+          result.fiveHour = limit.used_percent;
+          if (Number.isFinite(limit.resets_at)) {
+            result.fiveHourResetInMs = Math.max(0, limit.resets_at * 1000 - Date.now());
+          }
+        }
+        if (limit.window_minutes === 10080) {
+          result.weekly = limit.used_percent;
+          if (Number.isFinite(limit.resets_at)) {
+            result.weeklyResetInMs = Math.max(0, limit.resets_at * 1000 - Date.now());
+          }
+        }
       }
       if (Object.keys(result).length) return result;
     } catch { /* Ignore incomplete lines. */ }

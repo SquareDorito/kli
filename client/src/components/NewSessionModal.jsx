@@ -5,6 +5,7 @@ const BUILTIN_PRESETS = [
   { id: 'fast', name: 'Fast Fix', kind: 'agy', mode: 'auto', effort: 'low', sandbox: false },
   { id: 'deep', name: 'Deep Plan', kind: 'agy', mode: 'plan', effort: 'high', sandbox: false },
   { id: 'review', name: 'Safe Review', kind: 'agy', mode: 'plan', effort: 'high', sandbox: true },
+  { id: 'codex', name: 'Codex', kind: 'codex', mode: 'auto', effort: 'medium', sandbox: false },
   { id: 'shell', name: 'Shell', kind: 'shell', mode: 'auto', effort: 'medium', sandbox: false },
 ];
 
@@ -237,9 +238,34 @@ export default function NewSessionModal({
 
           {kind === 'codex' && (
             <>
-              <div className="field"><label>Model Override (optional)</label><input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Codex default" /></div>
-              <div className="field"><label>Initial Prompt (optional)</label><input value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} /></div>
-              <label className="checkbox-row"><input type="checkbox" checked={continueLast} onChange={(e) => setContinueLast(e.target.checked)} /> Resume last Codex session</label>
+              <div className="field">
+                <label>Model Override (--model, leave blank for default)</label>
+                <input
+                  type="text"
+                  placeholder="default (uses your Codex CLI setting)"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label>Initial Prompt (optional)</label>
+                <input
+                  type="text"
+                  placeholder="Optional task to start Codex with..."
+                  value={initialPrompt}
+                  onChange={(e) => setInitialPrompt(e.target.value)}
+                />
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={continueLast}
+                  onChange={(e) => setContinueLast(e.target.checked)}
+                />
+                <span>Resume last Codex session (resume --last)</span>
+              </label>
             </>
           )}
 

@@ -599,15 +599,17 @@ export default function App() {
   const busyAgyWorkerCount = useMemo(
     () =>
       sessions.filter(
-        (s) => (s.kind || 'agy') === 'agy' && usage?.sessions?.[s.tmuxName]?.status === 'green'
+        (s) =>
+          ['agy', 'codex'].includes(s.kind || 'agy') &&
+          usage?.sessions?.[s.tmuxName]?.status === 'green'
       ).length,
     [sessions, usage]
   );
 
   const handleRestartAllWorkers = async () => {
-    const agyCount = sessions.filter((s) => (s.kind || 'agy') === 'agy').length;
-    if (agyCount === 0) {
-      showToast('No running agy workers to restart');
+    const workerCount = sessions.filter((s) => ['agy', 'codex'].includes(s.kind || 'agy')).length;
+    if (workerCount === 0) {
+      showToast('No running workers to restart');
       return;
     }
     const busyNote =
@@ -616,7 +618,7 @@ export default function App() {
         : '';
     if (
       !window.confirm(
-        `Restart all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} with --continue so they pick up updated rules & MCP tools? (Dev servers stay running.)${busyNote}`
+        `Restart all ${workerCount} agent worker${workerCount === 1 ? '' : 's'} with resume so they pick up updated rules & MCP tools? (Dev servers stay running.)${busyNote}`
       )
     ) {
       return;
@@ -633,7 +635,7 @@ export default function App() {
       await refreshAll();
       const n = data.restarted?.length || 0;
       const failNote = data.failed?.length ? ` (${data.failed.length} failed)` : '';
-      showToast(`Restarted ${n} agy worker${n === 1 ? '' : 's'}${failNote}`);
+      showToast(`Restarted ${n} worker${n === 1 ? '' : 's'}${failNote}`);
     } catch (err) {
       showToast(`Restart failed: ${err.message}`);
     } finally {
@@ -642,14 +644,14 @@ export default function App() {
   };
 
   const handleRestartEverything = async () => {
-    const agyCount = sessions.filter((s) => (s.kind || 'agy') === 'agy').length;
+    const workerCount = sessions.filter((s) => ['agy', 'codex'].includes(s.kind || 'agy')).length;
     const busyNote =
       busyAgyWorkerCount > 0
         ? `\n\nWarning: ${busyAgyWorkerCount} worker${busyAgyWorkerCount === 1 ? ' is' : 's are'} currently busy (green).`
         : '';
     if (
       !window.confirm(
-        `Restart KLI server, reload tmux config, and restart all ${agyCount} agy worker${agyCount === 1 ? '' : 's'} (--resume) to pick up all code, rule & MCP changes?${busyNote}`
+        `Restart KLI server, reload tmux config, and restart all ${workerCount} agent worker${workerCount === 1 ? '' : 's'} (resume) to pick up all code, rule & MCP changes?${busyNote}`
       )
     ) {
       return;

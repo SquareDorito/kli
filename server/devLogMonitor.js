@@ -286,8 +286,9 @@ class DevLogMonitor extends EventEmitter {
   }
 
   _pickTargetWorker(serverSess, allSessions, preferredTmuxName = null) {
-    const agyWorkers = allSessions.filter((s) => {
-      if (s.kind !== 'agy') return false;
+    const agentWorkers = allSessions.filter((s) => {
+      const kind = s.kind || 'agy';
+      if (kind !== 'agy' && kind !== 'codex') return false;
       if (s.tmuxName === serverSess.tmuxName) return false;
       if (serverSess.projectId && s.projectId) {
         return s.projectId === serverSess.projectId;
@@ -295,21 +296,21 @@ class DevLogMonitor extends EventEmitter {
       return Boolean(serverSess.projectPath && s.projectPath === serverSess.projectPath);
     });
 
-    if (agyWorkers.length === 0) return null;
+    if (agentWorkers.length === 0) return null;
 
     const usageSnap = usageTracker.getSnapshot();
     const isBusy = (w) => usageSnap.sessions?.[w.tmuxName]?.status === 'green';
 
     if (preferredTmuxName) {
-      const preferred = agyWorkers.find((w) => w.tmuxName === preferredTmuxName);
+      const preferred = agentWorkers.find((w) => w.tmuxName === preferredTmuxName);
       if (preferred) {
         return { worker: preferred, busy: isBusy(preferred) };
       }
     }
 
-    const idleWorker = agyWorkers.find((w) => !isBusy(w));
+    const idleWorker = agentWorkers.find((w) => !isBusy(w));
     if (idleWorker) return { worker: idleWorker, busy: false };
-    return { worker: agyWorkers[0], busy: true };
+    return { worker: agentWorkers[0], busy: true };
   }
 
   async triageError(errorId, options = {}) {

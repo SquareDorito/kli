@@ -655,7 +655,8 @@ export class GitHubMonitor extends EventEmitter {
 
   async _evaluateCiTransition(sess, gitInfo, ghInfo) {
     if (!this.config.enabled || !ghInfo) return;
-    if ((sess.kind || 'agy') !== 'agy' || sess.suspended) return;
+    const kind = sess.kind || 'agy';
+    if ((kind !== 'agy' && kind !== 'codex') || sess.suspended) return;
 
     const ciState = ghInfo.ciState || 'none';
     const headSha = ghInfo.pr?.headSha || ghInfo.latestRun?.headSha || gitInfo.headSha || '';

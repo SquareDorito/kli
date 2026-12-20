@@ -9,11 +9,12 @@ function formatTokens(n) {
 export default function ClaudeStatusBar({ session, project, usage, ptyBackend, workerGitHub = null }) {
   const cfg = usage?.config || { autocompactEnabled: true, autocompactThresholdPct: 80 };
   const sessUsage = session ? usage?.sessions?.[session.tmuxName] : null;
-  const ctxPct = session?.kind === 'codex' ? sessUsage?.codexUsage?.context : sessUsage?.contextPct || 0;
-  const totalTokens = sessUsage?.totalTokens || 0;
+  const isCodex = session?.kind === 'codex';
+  const ctxPct = isCodex ? sessUsage?.codexUsage?.context : sessUsage?.contextPct || 0;
+  const totalTokens = sessUsage?.totalTokens || sessUsage?.codexUsage?.totalTokens || sessUsage?.codexUsage?.contextTokens || 0;
   const costUsd = sessUsage?.costUsd || 0;
 
-  const mode = session?.mode || 'auto';
+  const mode = isCodex ? 'codex' : session?.mode || 'auto';
   const model = sessUsage?.model || session?.model || 'default';
   const wGit = workerGitHub?.git?.isGit ? workerGitHub.git : null;
   const wGh = workerGitHub?.github || null;
@@ -126,12 +127,20 @@ export default function ClaudeStatusBar({ session, project, usage, ptyBackend, w
 
         <span
           className="csb-item"
-          style={{ color: cfg.autocompactEnabled ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+          style={{
+            color: isCodex || cfg.autocompactEnabled ? 'var(--accent-primary)' : 'var(--text-muted)',
+          }}
         >
           <Sparkles size={11} />
           <span>
             auto-compact:{' '}
-            {cfg.autocompactEnabled ? `${cfg.autocompactThresholdPct}%` : 'off'}
+            {isCodex
+              ? session?.codexCompactTokenLimit
+                ? `${formatTokens(session.codexCompactTokenLimit)} tok`
+                : 'default'
+              : cfg.autocompactEnabled
+                ? `${cfg.autocompactThresholdPct}%`
+                : 'off'}
           </span>
         </span>
 

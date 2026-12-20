@@ -32,17 +32,26 @@ function formatReset(ms) {
 }
 
 function CodexCompactionControl({ session, onSave }) {
-  const dialog = useRef(null);
+  const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const limit = session.codexCompactTokenLimit;
 
-  const open = () => {
+  const openModal = () => {
     setValue(limit == null ? '' : String(limit));
     setError('');
-    dialog.current.showModal();
+    setOpen(true);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -50,7 +59,7 @@ function CodexCompactionControl({ session, onSave }) {
     setError('');
     try {
       await onSave(session.tmuxName, value === '' ? null : Number(value));
-      dialog.current?.close();
+      setOpen(false);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -60,36 +69,65 @@ function CodexCompactionControl({ session, onSave }) {
 
   return (
     <div className="autocompact-group">
-      <button type="button" className="autocompact-toggle" onClick={open} aria-haspopup="dialog">
-        Auto-compact {limit == null ? '· Default' : `· ${formatTokens(limit)} tok`}
+      <button
+        type="button"
+        className="autocompact-toggle"
+        onClick={openModal}
+        aria-haspopup="dialog"
+        title="Configure Codex auto-compact token threshold for this worker"
+      >
+        <span className="ac-dot on" />
+        <span>
+          Auto-compact {limit == null ? 'Default' : `${formatTokens(limit)} tok`}
+        </span>
       </button>
-      <dialog ref={dialog} className="compaction-dialog" aria-labelledby="codex-compaction-title">
-        <form className="modal-card" onSubmit={submit}>
-          <div className="modal-header">
-            <span className="modal-title" id="codex-compaction-title">Codex auto-compact</span>
-          </div>
-          <div className="modal-body">
-            <label className="field">
-              <span>Threshold in tokens</span>
-              <input
-                type="number"
-                min="1"
-                max={Number.MAX_SAFE_INTEGER}
-                step="1"
-                placeholder="Use Codex default"
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-              />
-            </label>
-            <p>Applies to {session.label} on its next launch. Leave blank to use the configured default.</p>
-            {error && <p role="alert">{error}</p>}
-          </div>
-          <div className="modal-footer">
-            <button className="btn-ghost" type="button" onClick={() => dialog.current.close()}>Cancel</button>
-            <button className="btn-primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
-          </div>
-        </form>
-      </dialog>
+      {open && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <form
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={submit}
+            aria-labelledby="codex-compaction-title"
+          >
+            <div className="modal-header">
+              <span className="modal-title" id="codex-compaction-title">
+                Codex Auto-Compact
+              </span>
+            </div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Threshold in tokens (blank = Codex default)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max={Number.MAX_SAFE_INTEGER}
+                  step="1"
+                  placeholder="Use Codex default"
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  autoFocus
+                />
+              </label>
+              <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>
+                Applies to <strong>{session.label}</strong> on its next restart/launch.
+              </p>
+              {error && (
+                <div className="drawer-error" role="alert">
+                  {error}
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button className="btn-ghost" type="button" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+              <button className="btn-primary" type="submit" disabled={saving}>
+                {saving ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -154,26 +192,50 @@ export default function TopBar({
     ? usage?.sessions?.[activeSession.tmuxName]
     : usage?.activeSession;
   const codex = activeSessUsage?.codexUsage;
-  const threshold = !isCodex && cfg.autocompactEnabled ? cfg.autocompactThresholdPct : null;
+  const codexLimitPct =
+    isCodex &&
+    activeSession?.codexCompactTokenLimit &&
+    codex?.contextWindowTokens > 0
+      ? Math.min(100, Math.round((activeSession.codexCompactTokenLimit / codex.contextWindowTokens) * 100))
+      : null;
+  const threshold = isCodex
+    ? codexLimitPct
+    : cfg.autocompactEnabled
+      ? cfg.autocompactThresholdPct
+      : null;
   const fiveHourReset = usage?.fiveHour?.resetText || formatReset(usage?.fiveHour?.resetInMs);
   const trackers = [
     {
       label: 'Context',
       pct: isCodex ? codex?.context : activeSessUsage?.contextPct ?? 0,
-      sublabel: isCodex ? 'Window used' : formatTokens(activeSessUsage?.contextTokens) + ' / ' + formatTokens(activeSessUsage?.contextWindowTokens || 200000),
+      sublabel: isCodex
+        ? codex?.contextWindowTokens
+          ? `${formatTokens(codex.contextTokens)} / ${formatTokens(codex.contextWindowTokens)}`
+          : 'Window used'
+        : `${formatTokens(activeSessUsage?.contextTokens)} / ${formatTokens(
+            activeSessUsage?.contextWindowTokens || 200000
+          )}`,
       thresholdPct: threshold,
     },
     {
       label: '5h Quota',
       pct: isCodex ? codex?.fiveHour : usage?.fiveHour?.pct ?? 0,
-      sublabel: isCodex ? 'Quota used' : 'resets ' + fiveHourReset,
+      sublabel: isCodex
+        ? codex?.fiveHourResetInMs != null
+          ? `resets ${formatReset(codex.fiveHourResetInMs)}`
+          : '5h window'
+        : `resets ${fiveHourReset}`,
     },
     {
       label: 'Weekly',
       pct: isCodex ? codex?.weekly : usage?.weekly?.pct ?? 0,
-      sublabel: isCodex ? 'Quota used' : usage?.weekly?.resetText
-        ? 'resets ' + usage.weekly.resetText
-        : formatTokens(usage?.weekly?.tokens) + ' tok',
+      sublabel: isCodex
+        ? codex?.weeklyResetInMs != null
+          ? `resets ${formatReset(codex.weeklyResetInMs)}`
+          : '7d window'
+        : usage?.weekly?.resetText
+          ? `resets ${usage.weekly.resetText}`
+          : `${formatTokens(usage?.weekly?.tokens)} tok`,
     },
   ];
 

@@ -366,8 +366,23 @@ class UsageTracker extends EventEmitter {
    */
   updateCodexUsage(tmuxName, usage) {
     const sess = this._ensureSession(tmuxName);
-    if (JSON.stringify(sess.codexUsage && { context: sess.codexUsage.context, fiveHour: sess.codexUsage.fiveHour, weekly: sess.codexUsage.weekly }) === JSON.stringify(usage)) return;
+    const prev = sess.codexUsage;
+    const same =
+      prev &&
+      prev.context === usage.context &&
+      prev.contextTokens === usage.contextTokens &&
+      prev.contextWindowTokens === usage.contextWindowTokens &&
+      prev.totalTokens === usage.totalTokens &&
+      prev.fiveHour === usage.fiveHour &&
+      prev.weekly === usage.weekly;
+    if (same) return;
     sess.codexUsage = { ...usage, updatedAt: Date.now() };
+    if (Number.isFinite(usage.context)) sess.contextPct = usage.context;
+    if (Number.isFinite(usage.contextTokens)) sess.contextTokens = usage.contextTokens;
+    if (Number.isFinite(usage.contextWindowTokens)) {
+      sess.contextWindowTokens = usage.contextWindowTokens;
+    }
+    if (Number.isFinite(usage.totalTokens)) sess.totalTokens = usage.totalTokens;
     this._scheduleSave();
     this._emitUpdateThrottled(tmuxName);
   }
