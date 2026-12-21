@@ -8,6 +8,7 @@ public final class KliStore {
     public private(set) var sessions: [KliSession] = []
     public private(set) var usage: KliUsageSnapshot?
     public var activeSessionName: String?
+    public var showNewWorkerSheet: Bool = false
     public var lastError: String?
     public var needsAuth: Bool = false
 
@@ -145,6 +146,16 @@ public final class KliStore {
             }
             await refresh(reconcile: false)
         }
+    }
+
+    public func createSession(_ payload: KliCreateSessionRequest) async throws -> KliSession {
+        let created = try await api.createSession(payload)
+        if !sessions.contains(where: { $0.tmuxName == created.tmuxName }) {
+            sessions.append(created)
+        }
+        activeSessionName = created.tmuxName
+        Task { await refresh(reconcile: false) }
+        return created
     }
 
     public func setTheme(_ theme: String) {

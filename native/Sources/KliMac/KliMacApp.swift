@@ -30,6 +30,12 @@ struct KliMacApp: App {
                 .frame(minWidth: 900, minHeight: 580)
         }
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Worker") {
+                    store.showNewWorkerSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+            }
             CommandMenu("Workers") {
                 Button("Previous Worker") {
                     store.stepWorker(delta: -1)
@@ -63,6 +69,10 @@ struct KliMacApp: App {
                 }
             }
             Divider()
+            Button("New Worker…") {
+                store.showNewWorkerSheet = true
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
             Button("Refresh") {
                 Task { await store.refresh(reconcile: true) }
             }

@@ -75,6 +75,13 @@ public actor KliAPIClient {
         return try decoder.decode(KliProjectsResponse.self, from: data)
     }
 
+    public func createSession(_ payload: KliCreateSessionRequest) async throws -> KliSession {
+        let body = try JSONEncoder().encode(payload)
+        let req = try makeRequest(path: "/api/sessions", method: "POST", body: body)
+        let data = try await send(req)
+        return try decoder.decode(KliCreateSessionResponse.self, from: data).session
+    }
+
     public func wakeSession(_ tmuxName: String) async throws {
         let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
         let req = try makeRequest(path: "/api/sessions/\(encoded)/wake", method: "POST")

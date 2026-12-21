@@ -98,3 +98,50 @@ public struct KliEventEnvelope: Codable, Sendable {
     public let snippet: String?
     public let kind: String?
 }
+
+public struct KliCreateSessionRequest: Codable, Sendable {
+    public var projectId: String?
+    public var useHomeDir: Bool?
+    public var label: String?
+    public var kind: String
+    public var backend: String
+    public var mode: String
+    public var effort: String
+    public var model: String?
+    public var sandbox: Bool
+    public var continueLast: Bool
+    public var initialPrompt: String?
+    public var worktreeBranch: String?
+
+    public init(
+        projectId: String? = nil,
+        useHomeDir: Bool? = nil,
+        label: String? = nil,
+        kind: String = "agy",
+        backend: String = "tmux",
+        mode: String = "auto",
+        effort: String = "medium",
+        model: String? = nil,
+        sandbox: Bool = false,
+        continueLast: Bool = false,
+        initialPrompt: String? = nil,
+        worktreeBranch: String? = nil
+    ) {
+        self.projectId = projectId
+        self.useHomeDir = useHomeDir
+        self.label = label
+        self.kind = kind
+        self.backend = backend
+        self.mode = mode
+        self.effort = effort
+        self.model = model
+        self.sandbox = sandbox
+        self.continueLast = continueLast
+        self.initialPrompt = initialPrompt
+        self.worktreeBranch = worktreeBranch
+    }
+}
+
+public struct KliCreateSessionResponse: Codable, Sendable {
+    public let session: KliSession
+}

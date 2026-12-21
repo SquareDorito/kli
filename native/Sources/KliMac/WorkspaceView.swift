@@ -63,6 +63,9 @@ struct WorkspaceView: View {
         .sheet(isPresented: $store.needsAuth) {
             authSheet
         }
+        .sheet(isPresented: $store.showNewWorkerSheet) {
+            NewWorkerSheet(store: store)
+        }
     }
 
     private func syncActiveSurface() {
@@ -114,6 +117,14 @@ struct WorkspaceView: View {
         .scrollContentBackground(.hidden)
         .background(bgSidebar)
         .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.showNewWorkerSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("New Worker (⌘N)")
+            }
             ToolbarItem(placement: .automatic) {
                 Button {
                     themeName = isDark ? "light" : "dark"
