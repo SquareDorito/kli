@@ -23,6 +23,7 @@ struct WorkspaceView: View {
     // Inline worker rename state
     @State private var renamingSessionName: String?
     @State private var renameDraft: String = ""
+    @State private var restartingSessionName: String?
 
     private var isDark: Bool { themeName != "light" }
 
@@ -75,6 +76,9 @@ struct WorkspaceView: View {
             pool.prune(liveSessionNames: liveNames)
             syncActiveSurface()
         }
+        .onChange(of: store.sessionReloadGeneration) { _, _ in
+            syncActiveSurface()
+        }
         .onChange(of: themeName) { _, nextTheme in
             let dark = nextTheme != "light"
             KliTerminalTheme.applyFromDefaults()
@@ -118,8 +122,23 @@ struct WorkspaceView: View {
 
     private func syncActiveSurface() {
         guard let active = store.activeSession, !active.isSuspended else { return }
+        guard restartingSessionName != active.tmuxName else { return }
         guard (active.backend ?? "tmux") == "tmux" else { return }
         pool.activate(session: active, fontSize: Float(fontSize))
+    }
+
+    private func restartWorker(_ tmuxName: String) {
+        restartingSessionName = tmuxName
+        pool.evict(tmuxName)
+        Task {
+            await store.restartSessionAsync(tmuxName)
+            if restartingSessionName == tmuxName {
+                restartingSessionName = nil
+            }
+            if store.activeSessionName == tmuxName {
+                syncActiveSurface()
+            }
+        }
     }
 
     private func pickAndAddProject() {
@@ -358,8 +377,7 @@ struct WorkspaceView: View {
                 Button("Compact (/compact)") { store.compactSession(sess.tmuxName) }
                 Button("Sleep Worker") { store.suspendSession(sess.tmuxName) }
                 Button("Restart Worker") {
-                    pool.evict(sess.tmuxName)
-                    store.restartSession(sess.tmuxName)
+                    restartWorker(sess.tmuxName)
                 }
             }
             Divider()
@@ -466,12 +484,12 @@ struct WorkspaceView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 5))
 
                     Button {
-                        pool.evict(active.tmuxName)
-                        store.restartSession(active.tmuxName)
+                        restartWorker(active.tmuxName)
                     } label: {
                         Image(systemName: "arrow.triangle.2.circlepath")
                     }
                     .buttonStyle(.borderless)
+                    .disabled(restartingSessionName == active.tmuxName)
                     .help("Restart worker")
                 }
                 .padding(.horizontal, 12)
@@ -486,7 +504,7 @@ struct WorkspaceView: View {
             ZStack {
                 bgTerminal
 
-                ForEach(pool.entries) { entry in
+                ForEach(pool.entries, id: \.instanceId) { entry in
                     let isVisible = entry.id == store.activeSessionName
                     TerminalSurfaceView(context: entry.state)
                         .padding(.horizontal, paddingX)
@@ -495,7 +513,14 @@ struct WorkspaceView: View {
                         .allowsHitTesting(isVisible)
                 }
 
-                if store.activeSession == nil {
+                if let active = store.activeSession, restartingSessionName == active.tmuxName {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                        Text("Restarting \(active.label)…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if store.activeSession == nil {
                     VStack(spacing: 8) {
                         Text("KLI Native (libghostty)")
                             .font(.headline)

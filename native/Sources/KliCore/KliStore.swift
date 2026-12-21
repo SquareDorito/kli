@@ -10,6 +10,7 @@ public final class KliStore {
     public private(set) var portsBySession: [String: [KliPortEntry]] = [:]
     public private(set) var serverURL: URL
     public var activeSessionName: String?
+    public private(set) var sessionReloadGeneration: Int = 0
     public var showNewWorkerSheet: Bool = false
     public var showCommandPalette: Bool = false
     public var showDevToolsSheet: Bool = false
@@ -225,8 +226,17 @@ public final class KliStore {
 
     public func restartSession(_ tmuxName: String) {
         Task {
-            try? await api.restartSession(tmuxName)
+            await restartSessionAsync(tmuxName)
+        }
+    }
+
+    public func restartSessionAsync(_ tmuxName: String) async {
+        do {
+            try await api.restartSession(tmuxName)
             await refresh(reconcile: false)
+            sessionReloadGeneration &+= 1
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
@@ -348,7 +358,10 @@ public final class KliStore {
                 }
             }
         case "sessions-restored", "sessions-restarted":
-            Task { await refresh(reconcile: false) }
+            Task {
+                await refresh(reconcile: false)
+                sessionReloadGeneration &+= 1
+            }
         case "session-attention", "github-ci-event", "dev-server-error", "autocompact-fired":
             onNotificationEvent?(ev)
         default:

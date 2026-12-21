@@ -6,6 +6,7 @@ import KliCore
 final class GhosttySessionPool: ObservableObject {
     struct Entry: Identifiable {
         let id: String
+        let instanceId = UUID()
         let state: TerminalViewState
         var lastUsedAt: Date
     }
