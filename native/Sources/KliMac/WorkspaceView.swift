@@ -31,6 +31,7 @@ struct WorkspaceView: View {
     @State private var aliasDraft: String = ""
     @State private var restartingLocalServer: Bool = false
     @State private var dragTargetProjectId: String?
+    @State private var dragTargetWorkerName: String?
     @State private var promptDraft: String = ""
     @State private var isTerminalDropTargeted: Bool = false
     @State private var mediaToast: String?
@@ -288,11 +289,11 @@ struct WorkspaceView: View {
                 // Arrow key navigation (126 = Up, 125 = Down) — works even while terminal has focus
                 if event.keyCode == 126 || event.keyCode == 125 {
                     let delta = event.keyCode == 126 ? -1 : 1
-                    if mods == [.command, .shift] {
+                    if mods == [.control, .shift] {
                         MainActor.assumeIsolated { store.stepProject(delta: delta) }
                         return nil
                     }
-                    if mods == [.command] {
+                    if mods == [.control] {
                         MainActor.assumeIsolated { store.stepWorkerInProject(delta: delta) }
                         return nil
                     }
@@ -369,41 +370,45 @@ struct WorkspaceView: View {
         }
     }
 
-    private var sidebar: some View {
-        List {
-            ForEach(store.projects) { project in
-                let workers = store.visibleWorkers.filter {
-                    $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
-                }
-                let isCollapsed = collapsedProjects.contains(project.id)
-                let projectPorts = store.ports(forProject: project)
+    private func handleSidebarDrop(payload: String, targetProjectId: String?, targetWorkerName: String?) -> Bool {
+        dragTargetProjectId = nil
+        dragTargetWorkerName = nil
 
-                Section {
-                    if !isCollapsed {
-                        ForEach(workers) { sess in
-                            workerRow(sess, project: project)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard let draggedId = items.first, draggedId != project.id else { return false }
-                                    store.moveProject(id: draggedId, onto: project.id)
-                                    dragTargetProjectId = nil
-                                    return true
-                                } isTargeted: { targeted in
-                                    if targeted {
-                                        dragTargetProjectId = project.id
-                                    } else if dragTargetProjectId == project.id {
-                                        dragTargetProjectId = nil
-                                    }
-                                }
-                        }
+        if payload.hasPrefix("project:") {
+            let draggedProjectId = String(payload.dropFirst("project:".count))
+            guard let targetProjectId, draggedProjectId != targetProjectId else { return false }
+            store.moveProject(id: draggedProjectId, onto: targetProjectId)
+            return true
+        }
+        if payload.hasPrefix("worker:") {
+            let draggedWorkerName = String(payload.dropFirst("worker:".count))
+            guard let targetWorkerName, draggedWorkerName != targetWorkerName else { return false }
+            store.moveSession(tmuxName: draggedWorkerName, onto: targetWorkerName)
+            return true
+        }
+        return false
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(store.projects) { project in
+                    let workers = store.visibleWorkers.filter {
+                        $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
                     }
-                } header: {
-                    VStack(spacing: 2) {
+                    let isCollapsed = collapsedProjects.contains(project.id)
+                    let projectPorts = store.ports(forProject: project)
+
+                    VStack(alignment: .leading, spacing: 2) {
                         if dragTargetProjectId == project.id {
                             Rectangle()
                                 .fill(accentCyan)
                                 .frame(height: 2)
                                 .clipShape(Capsule())
+                                .padding(.horizontal, 6)
                         }
+
+                        // Project Header (draggable to reorder projects)
                         HStack(spacing: 5) {
                             Button {
                                 toggleProjectCollapsed(project.id)
@@ -447,70 +452,83 @@ struct WorkspaceView: View {
                                     .lineLimit(1)
                             }
                         }
-                    }
-                    .contentShape(Rectangle())
-                    .draggable(project.id) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder.fill")
-                                .foregroundStyle(accentCyan)
-                            Text(project.displayName)
-                                .font(typo.bodyMedium)
-                        }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(bgHeader)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .dropDestination(for: String.self) { items, _ in
-                        guard let draggedId = items.first, draggedId != project.id else { return false }
-                        store.moveProject(id: draggedId, onto: project.id)
-                        dragTargetProjectId = nil
-                        return true
-                    } isTargeted: { targeted in
-                        if targeted {
-                            dragTargetProjectId = project.id
-                        } else if dragTargetProjectId == project.id {
-                            dragTargetProjectId = nil
+                        .contentShape(Rectangle())
+                        .draggable("project:\(project.id)") {
+                            HStack(spacing: 6) {
+                                Image(systemName: "folder.fill")
+                                    .foregroundStyle(accentCyan)
+                                Text(project.displayName)
+                                    .font(typo.bodyMedium)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(bgHeader)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
-                    }
-                    .contextMenu {
-                        Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
-                        Button("Git & PR Inspector…") { store.showGitInspector = true }
-                        Button("Open Dev Tools…") { store.showDevToolsSheet = true }
-                        Button("Edit Alias…") {
-                            aliasDraft = project.alias ?? ""
-                            editingAliasProject = project
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let payload = items.first else { return false }
+                            return handleSidebarDrop(
+                                payload: payload,
+                                targetProjectId: project.id,
+                                targetWorkerName: workers.first?.tmuxName
+                            )
+                        } isTargeted: { targeted in
+                            if targeted {
+                                dragTargetProjectId = project.id
+                            } else if dragTargetProjectId == project.id {
+                                dragTargetProjectId = nil
+                            }
                         }
-                        Button("Reveal in Finder") {
-                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
+                        .contextMenu {
+                            Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
+                            Button("Git & PR Inspector…") { store.showGitInspector = true }
+                            Button("Open Dev Tools…") { store.showDevToolsSheet = true }
+                            Button("Edit Alias…") {
+                                aliasDraft = project.alias ?? ""
+                                editingAliasProject = project
+                            }
+                            Button("Reveal in Finder") {
+                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
+                            }
+                            Divider()
+                            Button("Remove Project", role: .destructive) {
+                                store.removeProject(id: project.id)
+                            }
                         }
-                        Divider()
-                        Button("Remove Project", role: .destructive) {
-                            store.removeProject(id: project.id)
-                        }
-                    }
-                }
-            }
 
-            let orphans = store.visibleWorkers.filter { sess in
-                !store.projects.contains { p in
-                    p.id == sess.projectId || (sess.projectId == nil && p.path == sess.projectPath)
-                }
-            }
-            if !orphans.isEmpty {
-                Section {
-                    ForEach(orphans) { sess in
-                        workerRow(sess, project: nil)
+                        if !isCollapsed {
+                            ForEach(workers) { sess in
+                                workerRow(sess, project: project)
+                            }
+                        }
                     }
-                } header: {
-                    Text("Standalone")
-                        .font(typo.font(delta: -1.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+                }
+
+                let orphans = store.visibleWorkers.filter { sess in
+                    !store.projects.contains { p in
+                        p.id == sess.projectId || (sess.projectId == nil && p.path == sess.projectPath)
+                    }
+                }
+                if !orphans.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Standalone")
+                            .font(typo.font(delta: -1.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                        ForEach(orphans) { sess in
+                            workerRow(sess, project: nil)
+                        }
+                    }
+                    .padding(.bottom, 6)
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 8)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
         .background(bgSidebar)
         .toolbar {
             ToolbarItem(placement: .automatic) {
@@ -608,55 +626,97 @@ struct WorkspaceView: View {
             }
         }
 
-        return HStack(spacing: 6) {
-            if sess.isSuspended {
-                Image(systemName: "moon.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-            } else {
-                Circle()
-                    .fill(statusColor(st))
-                    .frame(width: 7, height: 7)
-                    .shadow(color: st == "red" || st == "green" || st == "blue" ? statusColor(st).opacity(0.6) : .clear, radius: 3)
-                    .help(statusHelp(st))
+        return VStack(spacing: 1) {
+            if dragTargetWorkerName == sess.tmuxName {
+                Rectangle()
+                    .fill(accentCyan)
+                    .frame(height: 2)
+                    .clipShape(Capsule())
+                    .padding(.horizontal, 8)
             }
 
-            Text(sess.providerTag)
-                .font(typo.micro)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(providerColor(sess.providerTag).opacity(0.18))
-                .foregroundStyle(providerColor(sess.providerTag))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-
-            Text(display)
-                .font(typo.font(delta: -0.5))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .opacity(sess.isSuspended ? 0.6 : 1)
-
-            Spacer(minLength: 4)
-
-            if let firstPort = ports.first {
-                Button(":\(firstPort.port)") {
-                    if let url = URL(string: "http://localhost:\(firstPort.port)") {
-                        NSWorkspace.shared.open(url)
-                    }
+            HStack(spacing: 6) {
+                if sess.isSuspended {
+                    Image(systemName: "moon.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Circle()
+                        .fill(statusColor(st))
+                        .frame(width: 8, height: 8)
+                        .shadow(color: st == "red" || st == "green" || st == "blue" ? statusColor(st).opacity(0.55) : .clear, radius: 3)
+                        .help(statusHelp(st))
                 }
-                .buttonStyle(.borderless)
-                .font(typo.micro)
-                .foregroundStyle(accentCyan)
+
+                Text(sess.providerTag)
+                    .font(typo.micro)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(isDark ? 0.09 : 0.07))
+                    .foregroundStyle(.secondary)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                Text(display)
+                    .font(typo.font(delta: -0.5))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .opacity(sess.isSuspended ? 0.6 : 1)
+
+                Spacer(minLength: 4)
+
+                if let firstPort = ports.first {
+                    Button(":\(firstPort.port)") {
+                        if let url = URL(string: "http://localhost:\(firstPort.port)") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(typo.micro)
+                    .foregroundStyle(accentCyan)
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                isActive
+                    ? RoundedRectangle(cornerRadius: 6).fill(accentCyan.opacity(isDark ? 0.16 : 0.12))
+                    : nil
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .listRowBackground(
-            isActive
-                ? RoundedRectangle(cornerRadius: 6).fill(accentCyan.opacity(isDark ? 0.16 : 0.12))
-                : nil
-        )
         .onTapGesture {
             store.selectSession(sess.tmuxName)
+        }
+        .draggable("worker:\(sess.tmuxName)") {
+            HStack(spacing: 6) {
+                Text(sess.providerTag)
+                    .font(typo.micro)
+                    .foregroundStyle(.secondary)
+                Text(display)
+                    .font(typo.bodyMedium)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(bgHeader)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let payload = items.first else { return false }
+            return handleSidebarDrop(
+                payload: payload,
+                targetProjectId: project?.id,
+                targetWorkerName: sess.tmuxName
+            )
+        } isTargeted: { targeted in
+            if targeted {
+                dragTargetWorkerName = sess.tmuxName
+            } else if dragTargetWorkerName == sess.tmuxName {
+                dragTargetWorkerName = nil
+            }
         }
         .contextMenu {
             Button("Rename Worker…") {
@@ -708,8 +768,8 @@ struct WorkspaceView: View {
                     let activeSt = store.status(for: active.tmuxName)
                     Circle()
                         .fill(statusColor(activeSt))
-                        .frame(width: 8, height: 8)
-                        .shadow(color: activeSt == "red" || activeSt == "green" || activeSt == "blue" ? statusColor(activeSt).opacity(0.6) : .clear, radius: 3)
+                        .frame(width: 9, height: 9)
+                        .shadow(color: activeSt == "red" || activeSt == "green" || activeSt == "blue" ? statusColor(activeSt).opacity(0.55) : .clear, radius: 3)
                         .help(statusHelp(activeSt))
 
                     if renamingSessionName == active.tmuxName {
@@ -735,8 +795,12 @@ struct WorkspaceView: View {
                         .font(typo.micro)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(providerColor(active.providerTag).opacity(0.16))
-                        .foregroundStyle(providerColor(active.providerTag))
+                        .background(Color.primary.opacity(isDark ? 0.09 : 0.07))
+                        .foregroundStyle(.secondary)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 4))
 
                     Spacer()
@@ -1067,11 +1131,11 @@ struct WorkspaceView: View {
 
     private func statusColor(_ status: String) -> Color {
         switch status {
-        case "red": Color(red: 1.0, green: 0.37, blue: 0.37)
-        case "blue": Color(red: 0.37, green: 0.84, blue: 1.0)
-        case "green": Color(red: 0.37, green: 0.84, blue: 0.53)
-        case "bg": Color(red: 0.69, green: 0.69, blue: 1.0)
-        default: .secondary
+        case "red": Color(red: 1.0, green: 0.26, blue: 0.30)
+        case "blue": Color(red: 0.22, green: 0.52, blue: 1.0)
+        case "green": Color(red: 0.18, green: 0.88, blue: 0.34)
+        case "bg": Color(red: 0.72, green: 0.45, blue: 1.0)
+        default: Color.secondary.opacity(0.45)
         }
     }
 
@@ -1082,14 +1146,6 @@ struct WorkspaceView: View {
         case "blue": "Done (unread)"
         case "bg": "Background tasks running"
         default: "Idle"
-        }
-    }
-
-    private func providerColor(_ tag: String) -> Color {
-        switch tag {
-        case "codex": Color(red: 0.37, green: 0.84, blue: 0.53)
-        case "sh": .secondary
-        default: accentCyan
         }
     }
 }

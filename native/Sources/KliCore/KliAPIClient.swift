@@ -134,6 +134,12 @@ public actor KliAPIClient {
         _ = try await send(req)
     }
 
+    public func reorderSessions(tmuxNames: [String]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["tmuxNames": tmuxNames])
+        let req = try makeRequest(path: "/api/sessions/reorder", method: "PUT", body: body)
+        _ = try await send(req)
+    }
+
     public func wakeSession(_ tmuxName: String) async throws {
         let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
         let req = try makeRequest(path: "/api/sessions/\(encoded)/wake", method: "POST")

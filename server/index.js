@@ -29,6 +29,7 @@ import {
   hasActiveKindInMeta,
   createTmuxSession,
   renameTmuxSession,
+  reorderSessions,
   setCodexCompactTokenLimit,
   setCodexCompactDefaultProvider,
   killTmuxSession,
@@ -618,6 +619,15 @@ app.get('/api/sessions/:tmuxName/output', async (req, res) => {
     const preferAgy = req.query.preferAgy !== '0' && req.query.preferAgy !== 'false';
     const data = await captureSessionPane(req.params.tmuxName, { lines, paneId, preferAgy });
     res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/sessions/reorder', (req, res) => {
+  try {
+    const result = reorderSessions(req.body?.tmuxNames);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

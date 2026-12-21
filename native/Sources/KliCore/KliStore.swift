@@ -366,6 +366,26 @@ public final class KliStore {
         }
     }
 
+    public func moveSession(tmuxName draggedName: String, onto targetName: String) {
+        guard draggedName != targetName,
+              let fromIdx = sessions.firstIndex(where: { $0.tmuxName == draggedName }),
+              let toIdx = sessions.firstIndex(where: { $0.tmuxName == targetName })
+        else { return }
+        var reordered = sessions
+        let item = reordered.remove(at: fromIdx)
+        reordered.insert(item, at: toIdx)
+        sessions = reordered
+        let names = reordered.map(\.tmuxName)
+        Task {
+            do {
+                try await api.reorderSessions(tmuxNames: names)
+            } catch {
+                lastError = error.localizedDescription
+                await refresh(reconcile: false)
+            }
+        }
+    }
+
     public func stepProject(delta: Int) {
         let groups = liveWorkerGroups()
         guard groups.count > 1 else { return }

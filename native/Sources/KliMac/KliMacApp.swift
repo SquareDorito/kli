@@ -70,22 +70,22 @@ struct KliMacApp: App {
                 Button("Previous Worker in Project") {
                     store.stepWorkerInProject(delta: -1)
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.command])
+                .keyboardShortcut(.upArrow, modifiers: [.control])
 
                 Button("Next Worker in Project") {
                     store.stepWorkerInProject(delta: 1)
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.command])
+                .keyboardShortcut(.downArrow, modifiers: [.control])
 
                 Button("Previous Project") {
                     store.stepProject(delta: -1)
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.command, .shift])
+                .keyboardShortcut(.upArrow, modifiers: [.control, .shift])
 
                 Button("Next Project") {
                     store.stepProject(delta: 1)
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.command, .shift])
+                .keyboardShortcut(.downArrow, modifiers: [.control, .shift])
 
                 Button("Compact Active Worker") {
                     if let active = store.activeSessionName {

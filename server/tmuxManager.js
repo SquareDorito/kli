@@ -316,15 +316,25 @@ export async function listTmuxSessions({ forceRefresh = false } = {}) {
       });
     }
 
-    const result = [...live, ...suspended].map((session) =>
-      session.kind === 'codex'
-        ? {
-            ...session,
-            codexCompactPct: metaAll[session.tmuxName]?.codexCompactPct ?? null,
-            codexCompactTokenLimit: metaAll[session.tmuxName]?.codexCompactTokenLimit ?? null,
-          }
-        : session
-    );
+    const result = [...live, ...suspended]
+      .map((session, idx) => {
+        const meta = metaAll[session.tmuxName];
+        const base =
+          session.kind === 'codex'
+            ? {
+                ...session,
+                codexCompactPct: meta?.codexCompactPct ?? null,
+                codexCompactTokenLimit: meta?.codexCompactTokenLimit ?? null,
+              }
+            : session;
+        return {
+          session: base,
+          sortOrder: typeof meta?.sortOrder === 'number' ? meta.sortOrder : Number.MAX_SAFE_INTEGER,
+          idx,
+        };
+      })
+      .sort((a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.idx - b.idx))
+      .map((item) => item.session);
     cachedSessionsList = result;
     cachedSessionsListAt = Date.now();
     return result;
@@ -597,6 +607,28 @@ export function setCodexCompactTokenLimit(tmuxName, input) {
     codexCompactPct: pct,
     codexCompactTokenLimit: limit,
   });
+}
+
+export function reorderSessions(orderedNames) {
+  if (!Array.isArray(orderedNames)) {
+    throw new Error('tmuxNames must be an array');
+  }
+  const meta = loadSessionMeta();
+  let order = 0;
+  const seen = new Set();
+  for (const rawName of orderedNames) {
+    const name = String(rawName || '');
+    if (!name.startsWith(SESSION_PREFIX) || seen.has(name)) continue;
+    seen.add(name);
+    meta[name] = { ...(meta[name] || {}), sortOrder: order++ };
+  }
+  for (const name of Object.keys(meta)) {
+    if (!name.startsWith(SESSION_PREFIX) || seen.has(name)) continue;
+    meta[name] = { ...(meta[name] || {}), sortOrder: order++ };
+  }
+  saveSessionMeta(meta);
+  invalidateSessionListCache();
+  return { ok: true, count: seen.size };
 }
 
 export async function renameTmuxSession(
