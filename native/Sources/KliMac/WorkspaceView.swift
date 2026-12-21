@@ -21,11 +21,14 @@ struct WorkspaceView: View {
     @State private var tokenDraft: String = ""
     @State private var serverURLDraft: String = "http://127.0.0.1:3001"
 
-    // Inline worker rename state
+    // Inline worker rename & project alias state
     @State private var renamingSessionName: String?
     @State private var renameDraft: String = ""
     @State private var restartingSessionName: String?
     @State private var keyMonitor: Any?
+    @State private var editingAliasProject: KliProject?
+    @State private var aliasDraft: String = ""
+    @State private var restartingLocalServer: Bool = false
 
     private var isDark: Bool { themeName != "light" }
 
@@ -112,11 +115,16 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: store.showCommandPalette) { wasOpen, isOpen in
-            if wasOpen && !isOpen {
-                DispatchQueue.main.async {
-                    syncActiveSurface()
-                }
-            }
+            if wasOpen && !isOpen { refocusTerminalSoon() }
+        }
+        .onChange(of: store.showGitInspector) { wasOpen, isOpen in
+            if wasOpen && !isOpen { refocusTerminalSoon() }
+        }
+        .onChange(of: store.showDevToolsSheet) { wasOpen, isOpen in
+            if wasOpen && !isOpen { refocusTerminalSoon() }
+        }
+        .onChange(of: store.showNewWorkerSheet) { wasOpen, isOpen in
+            if wasOpen && !isOpen { refocusTerminalSoon() }
         }
         .sheet(isPresented: $store.needsAuth) {
             authSheet
@@ -138,21 +146,60 @@ struct WorkspaceView: View {
             DevToolsView(store: store)
                 .kliAppTypography()
         }
+        .sheet(isPresented: $store.showGitInspector) {
+            GitInspectorView(store: store)
+                .kliAppTypography()
+        }
+        .sheet(item: $editingAliasProject) { proj in
+            projectAliasSheet(for: proj)
+                .kliAppTypography()
+        }
+    }
+
+    private func refocusTerminalSoon() {
+        DispatchQueue.main.async {
+            syncActiveSurface()
+        }
     }
 
     private func installShortcutMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [store] event in
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            if mods == [.command, .shift],
-               event.charactersIgnoringModifiers?.lowercased() == "p"
-            {
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if mods == [.command, .shift], key == "p" {
                 MainActor.assumeIsolated {
                     store.showCommandPalette.toggle()
                 }
                 return nil
             }
+            if mods == [.command], key == "g" {
+                MainActor.assumeIsolated {
+                    store.showGitInspector.toggle()
+                }
+                return nil
+            }
             return event
+        }
+    }
+
+    private func kickstartLocalServer() {
+        restartingLocalServer = true
+        Task.detached {
+            let uid = getuid()
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            proc.arguments = ["kickstart", "-k", "gui/\(uid)/com.kli.server"]
+            try? proc.run()
+            proc.waitUntilExit()
+            try? await Task.sleep(for: .milliseconds(1200))
+            await MainActor.run {
+                restartingLocalServer = false
+                Task {
+                    await store.refresh(reconcile: true)
+                    await store.refreshPorts()
+                }
+            }
         }
     }
 
@@ -263,8 +310,13 @@ struct WorkspaceView: View {
                         }
                     }
                     .contextMenu {
-                        Button("New Worker…") { store.showNewWorkerSheet = true }
+                        Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
+                        Button("Git & PR Inspector…") { store.showGitInspector = true }
                         Button("Open Dev Tools…") { store.showDevToolsSheet = true }
+                        Button("Edit Alias…") {
+                            aliasDraft = project.alias ?? ""
+                            editingAliasProject = project
+                        }
                         Button("Reveal in Finder") {
                             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
                         }
@@ -313,6 +365,14 @@ struct WorkspaceView: View {
                     Image(systemName: "magnifyingglass")
                 }
                 .help("Command Palette (⌘⇧P)")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.showGitInspector = true
+                } label: {
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                }
+                .help("Git & PR Inspector (⌘G)")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -430,6 +490,29 @@ struct WorkspaceView: View {
 
     private var terminalStage: some View {
         VStack(spacing: 0) {
+            if store.serverUnreachable {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.slash.fill")
+                        .foregroundStyle(.orange)
+                    Text("KLI server unreachable at \(store.serverURL.absoluteString)")
+                        .font(typo.captionMedium)
+                    Spacer()
+                    Button(restartingLocalServer ? "Restarting…" : "Restart Local Server") {
+                        kickstartLocalServer()
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(restartingLocalServer)
+                    Button("Retry") {
+                        Task { await store.refresh(reconcile: true) }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+            }
+
             if let active = store.activeSession {
                 HStack(spacing: 8) {
                     Circle()
@@ -464,6 +547,31 @@ struct WorkspaceView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4))
 
                     Spacer()
+
+                    Button {
+                        store.showGitInspector = true
+                    } label: {
+                        let wInfo = store.githubStatus?.workers?[active.tmuxName]
+                        let ciState = wInfo?.github?.ciState
+                        HStack(spacing: 4) {
+                            Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                                .font(.system(size: 10))
+                            Text(wInfo?.git?.branch ?? store.activeProject?.branch ?? "Git")
+                                .font(typo.mono(delta: -2.0))
+                                .lineLimit(1)
+                            if let ci = ciState, ci == "failing" || ci == "passing" || ci == "pending" {
+                                Circle()
+                                    .fill(ci == "passing" ? Color(red: 0.37, green: 0.84, blue: 0.53) : (ci == "failing" ? Color(red: 1.0, green: 0.37, blue: 0.37) : Color.orange))
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(borderSubtle.opacity(0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Git diff, commits, PR & CI status (⌘G)")
 
                     if active.workerKind == "agy" || active.workerKind == "codex" {
                         Button {
@@ -561,6 +669,21 @@ struct WorkspaceView: View {
                             .font(typo.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                } else if let active = store.activeSession, (active.backend ?? "tmux") == "rex" {
+                    VStack(spacing: 10) {
+                        Image(systemName: "macwindow.on.rectangle")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text("\(active.label) runs in Rex.app")
+                            .font(typo.headline)
+                        Text("Rex-backed workers render natively in Rex rather than tmux.")
+                            .font(typo.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("Open in Rex") {
+                            store.openInRex(active.tmuxName)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 } else if store.activeSession == nil {
                     VStack(spacing: 8) {
                         Text("KLI Native (libghostty)")
@@ -653,6 +776,32 @@ struct WorkspaceView: View {
         }
         .padding(14)
         .frame(width: 310)
+    }
+
+    private func projectAliasSheet(for project: KliProject) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit Project Alias — \(project.name)")
+                .font(typo.headline)
+            TextField("Alias (leave blank to use folder name)", text: $aliasDraft)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    store.updateProjectAlias(id: project.id, alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+                    editingAliasProject = nil
+                }
+            HStack {
+                Spacer()
+                Button("Cancel") { editingAliasProject = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    store.updateProjectAlias(id: project.id, alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+                    editingAliasProject = nil
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 360)
     }
 
     private var authSheet: some View {

@@ -315,3 +315,110 @@ public struct KliToneStatus: Codable, Sendable, Equatable {
     public let archetypes: [KliToneArchetype]?
     public let pickerUrl: String?
 }
+
+// MARK: - Git Diff & GitHub PR / CI Status
+
+public struct KliGitCommit: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { sha }
+    public let sha: String
+    public let subject: String
+    public let relativeTime: String?
+    public let author: String?
+}
+
+public struct KliGitDiffFile: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { "\(status)-\(path)" }
+    public let status: String
+    public let path: String
+    public let additions: Int?
+    public let deletions: Int?
+}
+
+public struct KliGitDiffResponse: Codable, Sendable, Equatable {
+    public let isGit: Bool
+    public let branch: String?
+    public let dirtyCount: Int?
+    public let additions: Int?
+    public let deletions: Int?
+    public let recentCommits: [KliGitCommit]?
+    public let files: [KliGitDiffFile]?
+    public let diff: String?
+}
+
+public struct KliGithubConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool?
+    public var notifyOnCiFail: Bool?
+    public var notifyOnCiPass: Bool?
+    public var onlyWhenIdle: Bool?
+}
+
+public struct KliWorkerGitInfo: Codable, Sendable, Equatable {
+    public let isGit: Bool?
+    public let cwd: String?
+    public let branch: String?
+    public let headSha: String?
+    public let isWorktree: Bool?
+    public let ahead: Int?
+    public let behind: Int?
+    public let compareRef: String?
+    public let dirtyCount: Int?
+    public let stagedCount: Int?
+    public let unstagedCount: Int?
+    public let untrackedCount: Int?
+}
+
+public struct KliGithubPR: Codable, Sendable, Equatable {
+    public let number: Int
+    public let title: String
+    public let url: String
+    public let isDraft: Bool?
+    public let reviewDecision: String?
+    public let mergeable: String?
+}
+
+public struct KliGithubRun: Codable, Sendable, Equatable {
+    public let name: String
+    public let url: String?
+}
+
+public struct KliGithubCheck: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { "\(name)-\(state ?? "")-\(url ?? "")" }
+    public let name: String
+    public let state: String?
+    public let url: String?
+}
+
+public struct KliWorkerGithubInfo: Codable, Sendable, Equatable {
+    public let pr: KliGithubPR?
+    public let latestRun: KliGithubRun?
+    public let ciState: String?
+    public let totalChecks: Int?
+    public let passingCount: Int?
+    public let checks: [KliGithubCheck]?
+}
+
+public struct KliGithubWorkerEntry: Codable, Sendable, Equatable {
+    public let git: KliWorkerGitInfo?
+    public let github: KliWorkerGithubInfo?
+}
+
+public struct KliGithubCiEvent: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let tmuxName: String?
+    public let workerLabel: String?
+    public let prNumber: Int?
+    public let branch: String?
+    public let ciState: String?
+    public let status: String?
+}
+
+public struct KliGithubStatus: Codable, Sendable, Equatable {
+    public let config: KliGithubConfig?
+    public let ghAvailable: Bool?
+    public let workers: [String: KliGithubWorkerEntry]?
+    public let events: [KliGithubCiEvent]?
+}
+
+public struct KliGithubStatusEnvelope: Codable, Sendable {
+    public let state: KliGithubStatus?
+}

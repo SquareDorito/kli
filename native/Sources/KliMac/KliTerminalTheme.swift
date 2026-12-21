@@ -154,6 +154,7 @@ enum KliTerminalTheme {
             builder.withCustom("keybind", "super+shift+p=unbind")
             builder.withCustom("keybind", "super+n=unbind")
             builder.withCustom("keybind", "super+d=unbind")
+            builder.withCustom("keybind", "super+g=unbind")
         }
 
         let controller = TerminalController.shared

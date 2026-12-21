@@ -62,6 +62,19 @@ struct CommandPaletteView: View {
         )
         items.append(
             CommandPaletteItem(
+                id: "act-git-inspector",
+                title: "Open Git & PR Inspector",
+                subtitle: "View branch, +/- diffstat, latest commits, PR & CI checks",
+                icon: "point.topleft.down.curvedto.point.bottomright.up",
+                badge: "⌘G",
+                action: {
+                    dismiss()
+                    store.showGitInspector = true
+                }
+            )
+        )
+        items.append(
+            CommandPaletteItem(
                 id: "act-dev-tools",
                 title: "Open Dev Tools (Docker, Vercel, GCP, Servers)",
                 subtitle: "Manage dev servers, containers, deployments & cloud keys",

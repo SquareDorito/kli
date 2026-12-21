@@ -53,3 +53,53 @@ import Testing
     #expect(decoded.usage?.sessions?["kli_kli_5c9f"]?.status == "green")
     #expect(decoded.usage?.fiveHour?.pct == 12.5)
 }
+
+@Test func decodesGitDiffAndGithubStatus() throws {
+    let diffJson = """
+    {
+      "isGit": true,
+      "branch": "main",
+      "dirtyCount": 1,
+      "additions": 42,
+      "deletions": 7,
+      "recentCommits": [
+        { "sha": "8109f5a", "subject": "feat(native): bind Command Palette", "relativeTime": "3 minutes ago", "author": "knoh" }
+      ],
+      "files": [
+        { "status": "M", "path": "native/Sources/KliMac/WorkspaceView.swift", "additions": 42, "deletions": 7 }
+      ],
+      "diff": "diff --git a/a b/a\\n+hello"
+    }
+    """
+    let diff = try JSONDecoder().decode(KliGitDiffResponse.self, from: #require(diffJson.data(using: .utf8)))
+    #expect(diff.isGit == true)
+    #expect(diff.additions == 42)
+    #expect(diff.recentCommits?.first?.sha == "8109f5a")
+    #expect(diff.files?.first?.path == "native/Sources/KliMac/WorkspaceView.swift")
+
+    let ghJson = """
+    {
+      "config": { "enabled": true, "notifyOnCiFail": true, "notifyOnCiPass": false, "onlyWhenIdle": true },
+      "ghAvailable": true,
+      "workers": {
+        "kli_kli_5c9f": {
+          "git": { "isGit": true, "branch": "main", "headSha": "8109f5a", "ahead": 1, "behind": 0, "dirtyCount": 0 },
+          "github": {
+            "ciState": "passing",
+            "totalChecks": 2,
+            "passingCount": 2,
+            "pr": { "number": 12, "title": "Native macOS app", "url": "https://github.com/example/kli/pull/12", "isDraft": false },
+            "checks": [
+              { "name": "build", "state": "passing", "url": "https://github.com/example/kli/actions/runs/1" }
+            ]
+          }
+        }
+      },
+      "events": []
+    }
+    """
+    let gh = try JSONDecoder().decode(KliGithubStatus.self, from: #require(ghJson.data(using: .utf8)))
+    #expect(gh.ghAvailable == true)
+    #expect(gh.workers?["kli_kli_5c9f"]?.github?.pr?.number == 12)
+    #expect(gh.workers?["kli_kli_5c9f"]?.github?.ciState == "passing")
+}

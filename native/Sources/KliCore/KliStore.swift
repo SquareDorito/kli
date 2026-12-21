@@ -7,13 +7,17 @@ public final class KliStore {
     public private(set) var projects: [KliProject] = []
     public private(set) var sessions: [KliSession] = []
     public private(set) var usage: KliUsageSnapshot?
+    public private(set) var githubStatus: KliGithubStatus?
     public private(set) var portsBySession: [String: [KliPortEntry]] = [:]
     public private(set) var serverURL: URL
+    public private(set) var serverUnreachable: Bool = false
     public var activeSessionName: String?
     public private(set) var sessionReloadGeneration: Int = 0
     public var showNewWorkerSheet: Bool = false
+    public var newWorkerProjectId: String?
     public var showCommandPalette: Bool = false
     public var showDevToolsSheet: Bool = false
+    public var showGitInspector: Bool = false
     public var lastError: String?
     public var needsAuth: Bool = false
 
@@ -95,6 +99,7 @@ public final class KliStore {
         Task {
             await refresh(reconcile: true)
             await refreshPorts()
+            await refreshGithubStatus(force: false)
         }
         startEventStream()
         pollTask?.cancel()
@@ -128,6 +133,7 @@ public final class KliStore {
                 usage = nextUsage
             }
             needsAuth = false
+            serverUnreachable = false
             lastError = nil
 
             if activeSessionName == nil || !sessions.contains(where: { $0.tmuxName == activeSessionName }) {
@@ -136,8 +142,14 @@ public final class KliStore {
             }
         } catch KliAPIError.unauthorized {
             needsAuth = true
+            serverUnreachable = false
             lastError = "Authentication required"
         } catch {
+            if let urlErr = error as? URLError,
+               [.cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .timedOut, .notConnectedToInternet].contains(urlErr.code)
+            {
+                serverUnreachable = true
+            }
             lastError = error.localizedDescription
         }
     }
@@ -145,6 +157,83 @@ public final class KliStore {
     public func refreshPorts() async {
         if let fetched = try? await api.fetchPorts() {
             portsBySession = fetched
+        }
+    }
+
+    public func refreshGithubStatus(force: Bool = false) async {
+        if force {
+            if let updated = try? await api.refreshGithubStatus() {
+                githubStatus = updated
+            }
+        } else if let fetched = try? await api.fetchGithubStatus() {
+            githubStatus = fetched
+        }
+    }
+
+    public func patchGithubConfig(
+        notifyOnCiFail: Bool? = nil,
+        notifyOnCiPass: Bool? = nil,
+        onlyWhenIdle: Bool? = nil
+    ) {
+        Task {
+            if let updated = try? await api.patchGithubConfig(
+                notifyOnCiFail: notifyOnCiFail,
+                notifyOnCiPass: notifyOnCiPass,
+                onlyWhenIdle: onlyWhenIdle
+            ) {
+                githubStatus = updated
+            }
+        }
+    }
+
+    public func notifyGithubEvent(id: String) {
+        Task {
+            if let updated = try? await api.notifyGithubEvent(id: id) {
+                githubStatus = updated
+            }
+        }
+    }
+
+    public func openNewWorker(projectId: String? = nil) {
+        newWorkerProjectId = projectId
+        showNewWorkerSheet = true
+    }
+
+    public func updateProjectAlias(id: String, alias: String) {
+        Task {
+            do {
+                try await api.updateProjectAlias(id: id, alias: alias)
+                await refresh(reconcile: false)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func openInRex(_ tmuxName: String) {
+        Task {
+            do {
+                try await api.openInRex(tmuxName)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func stepProject(delta: Int) {
+        let grouped: [[KliSession]] = projects.compactMap { proj in
+            let list = visibleWorkers.filter {
+                !$0.isSuspended && ($0.projectId == proj.id || ($0.projectId == nil && $0.projectPath == proj.path))
+            }
+            return list.isEmpty ? nil : list
+        }
+        guard grouped.count > 1 else { return }
+        let currentGroupIdx = grouped.firstIndex { group in
+            group.contains { $0.tmuxName == activeSessionName }
+        } ?? 0
+        let nextIdx = (currentGroupIdx + delta + grouped.count) % grouped.count
+        if let first = grouped[nextIdx].first {
+            selectSession(first.tmuxName)
         }
     }
 
@@ -317,7 +406,7 @@ public final class KliStore {
                            let data = text.data(using: .utf8),
                            let envelope = try? self.decoder.decode(KliEventEnvelope.self, from: data)
                         {
-                            self.handleEvent(envelope)
+                            self.handleEvent(envelope, rawData: data)
                         }
                     }
                 } catch {
@@ -329,11 +418,17 @@ public final class KliStore {
         }
     }
 
-    private func handleEvent(_ ev: KliEventEnvelope) {
+    private func handleEvent(_ ev: KliEventEnvelope, rawData: Data) {
         switch ev.type {
         case "usage":
             if let snapshot = ev.snapshot {
                 usage = snapshot
+            }
+        case "github-status-updated":
+            if let parsed = try? decoder.decode(KliGithubStatusEnvelope.self, from: rawData),
+               let st = parsed.state
+            {
+                githubStatus = st
             }
         case "session-renamed":
             if let tmuxName = ev.tmuxName, let label = ev.label {

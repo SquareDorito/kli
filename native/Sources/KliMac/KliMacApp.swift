@@ -36,7 +36,7 @@ struct KliMacApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Worker") {
-                    store.showNewWorkerSheet = true
+                    store.openNewWorker(projectId: nil)
                 }
                 .keyboardShortcut("n", modifiers: [.command])
 
@@ -45,8 +45,13 @@ struct KliMacApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
+                Button("Git & PR Inspector") {
+                    store.showGitInspector.toggle()
+                }
+                .keyboardShortcut("g", modifiers: [.command])
+
                 Button("Dev Tools") {
-                    store.showDevToolsSheet = true
+                    store.showDevToolsSheet.toggle()
                 }
                 .keyboardShortcut("d", modifiers: [.command])
             }
@@ -61,6 +66,16 @@ struct KliMacApp: App {
                     store.stepWorker(delta: 1)
                 }
                 .keyboardShortcut(.downArrow, modifiers: [.option])
+
+                Button("Previous Project") {
+                    store.stepProject(delta: -1)
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.option, .shift])
+
+                Button("Next Project") {
+                    store.stepProject(delta: 1)
+                }
+                .keyboardShortcut(.downArrow, modifiers: [.option, .shift])
 
                 Button("Compact Active Worker") {
                     if let active = store.activeSessionName {
@@ -108,7 +123,11 @@ struct KliMacApp: App {
             }
             Divider()
             Button("New Worker…") {
-                store.showNewWorkerSheet = true
+                store.openNewWorker(projectId: nil)
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            Button("Git & PR Inspector…") {
+                store.showGitInspector = true
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
             Button("Dev Tools…") {

@@ -108,13 +108,18 @@ struct NewWorkerSheet: View {
         .padding(18)
         .frame(width: 460)
         .onAppear {
-            if let activeProjId = store.activeSession?.projectId,
-               store.projects.contains(where: { $0.id == activeProjId })
+            if let explicit = store.newWorkerProjectId,
+               store.projects.contains(where: { $0.id == explicit })
+            {
+                selectedProjectId = explicit
+            } else if let activeProjId = store.activeSession?.projectId,
+                      store.projects.contains(where: { $0.id == activeProjId })
             {
                 selectedProjectId = activeProjId
             } else if let first = store.projects.first {
                 selectedProjectId = first.id
             }
+            store.newWorkerProjectId = nil
         }
     }
 

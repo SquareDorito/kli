@@ -1,4 +1,5 @@
 import KliCore
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
@@ -32,6 +33,12 @@ struct SettingsView: View {
     @State private var appFonts: [String] = []
     @State private var terminalFonts: [String] = []
     @State private var savedBanner: String?
+    @State private var launchAtLogin: Bool = false
+    @State private var loginItemError: String?
+
+    private var isBundledApp: Bool {
+        Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
 
     var body: some View {
         TabView {
@@ -72,6 +79,9 @@ struct SettingsView: View {
                 autocompactThreshold = Double(cfg.autocompactThresholdPct)
                 codexAutocompactEnabled = cfg.codexAutocompactEnabled ?? true
                 codexAutocompactThreshold = Double(cfg.codexAutocompactThresholdPct ?? 80)
+            }
+            if isBundledApp {
+                launchAtLogin = SMAppService.mainApp.status == .enabled
             }
         }
     }
@@ -270,6 +280,38 @@ struct SettingsView: View {
                 Toggle("Alert on worker input, CI events, dev errors & auto-compact", isOn: $notificationsEnabled)
             } header: {
                 Text("Notifications")
+                    .font(typo.sectionHeader)
+            }
+
+            Section {
+                Toggle("Launch KLI automatically at login", isOn: $launchAtLogin)
+                    .disabled(!isBundledApp)
+                    .onChange(of: launchAtLogin) { _, enabled in
+                        guard isBundledApp else { return }
+                        loginItemError = nil
+                        do {
+                            if enabled {
+                                try SMAppService.mainApp.register()
+                            } else {
+                                try SMAppService.mainApp.unregister()
+                            }
+                        } catch {
+                            loginItemError = error.localizedDescription
+                            launchAtLogin = SMAppService.mainApp.status == .enabled
+                        }
+                    }
+
+                if !isBundledApp {
+                    Text("Install via `npm run mac:install` and launch /Applications/KLI.app to enable Login Item & native macOS notification banners.")
+                        .font(typo.caption)
+                        .foregroundStyle(.secondary)
+                } else if let loginItemError {
+                    Text(loginItemError)
+                        .font(typo.caption)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("Startup")
                     .font(typo.sectionHeader)
             }
         }

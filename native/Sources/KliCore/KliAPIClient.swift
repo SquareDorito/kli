@@ -101,6 +101,19 @@ public actor KliAPIClient {
         _ = try await send(req)
     }
 
+    public func updateProjectAlias(id: String, alias: String) async throws {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try JSONSerialization.data(withJSONObject: ["alias": alias])
+        let req = try makeRequest(path: "/api/projects/\(encoded)", method: "PATCH", body: body)
+        _ = try await send(req)
+    }
+
+    public func openInRex(_ tmuxName: String) async throws {
+        let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
+        let req = try makeRequest(path: "/api/sessions/\(encoded)/open-in-rex", method: "POST", body: Data("{}".utf8))
+        _ = try await send(req)
+    }
+
     public func createSession(_ payload: KliCreateSessionRequest) async throws -> KliSession {
         let body = try JSONEncoder().encode(payload)
         let req = try makeRequest(path: "/api/sessions", method: "POST", body: body)
@@ -293,6 +306,54 @@ public actor KliAPIClient {
         let body = try JSONSerialization.data(withJSONObject: payload)
         let req = try makeRequest(path: "/api/tools/tone/apply", method: "POST", body: body, timeout: 20)
         _ = try await send(req)
+    }
+
+    // MARK: - Git Diff & GitHub PR / CI Status
+
+    public func fetchGitDiff(projectId: String, cwd: String? = nil) async throws -> KliGitDiffResponse {
+        let encoded = projectId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? projectId
+        var comps = URLComponents()
+        comps.path = "/api/projects/\(encoded)/git-diff"
+        if let cwd, !cwd.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "cwd", value: cwd)]
+        }
+        let req = try makeRequest(path: comps.string ?? "/api/projects/\(encoded)/git-diff", timeout: 15)
+        let data = try await send(req)
+        return try decoder.decode(KliGitDiffResponse.self, from: data)
+    }
+
+    public func fetchGithubStatus() async throws -> KliGithubStatus {
+        let req = try makeRequest(path: "/api/github/status", timeout: 15)
+        let data = try await send(req)
+        return try decoder.decode(KliGithubStatus.self, from: data)
+    }
+
+    public func refreshGithubStatus() async throws -> KliGithubStatus? {
+        let req = try makeRequest(path: "/api/github/refresh", method: "POST", body: Data("{}".utf8), timeout: 30)
+        let data = try await send(req)
+        return try? decoder.decode(KliGithubStatusEnvelope.self, from: data).state
+    }
+
+    public func patchGithubConfig(
+        notifyOnCiFail: Bool? = nil,
+        notifyOnCiPass: Bool? = nil,
+        onlyWhenIdle: Bool? = nil
+    ) async throws -> KliGithubStatus? {
+        var payload: [String: Any] = [:]
+        if let notifyOnCiFail { payload["notifyOnCiFail"] = notifyOnCiFail }
+        if let notifyOnCiPass { payload["notifyOnCiPass"] = notifyOnCiPass }
+        if let onlyWhenIdle { payload["onlyWhenIdle"] = onlyWhenIdle }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/github/config", method: "PATCH", body: body)
+        let data = try await send(req)
+        return try? decoder.decode(KliGithubStatusEnvelope.self, from: data).state
+    }
+
+    public func notifyGithubEvent(id: String) async throws -> KliGithubStatus? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(path: "/api/github/events/\(encoded)/notify", method: "POST", body: Data("{}".utf8))
+        let data = try await send(req)
+        return try? decoder.decode(KliGithubStatusEnvelope.self, from: data).state
     }
 
     // MARK: - Events WebSocket
