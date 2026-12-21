@@ -40,6 +40,8 @@ public struct KliSession: Codable, Identifiable, Sendable, Equatable {
     public let effort: String?
     public let suspended: Bool?
     public let paneCount: Int?
+    public let codexCompactPct: Int?
+    public let codexCompactTokenLimit: Int?
 
     public var workerKind: String { kind ?? "agy" }
     public var isSuspended: Bool { suspended ?? false }
@@ -77,7 +79,20 @@ public struct KliSessionUsage: Codable, Sendable, Equatable {
     public let codexUsage: KliCodexUsage?
 }
 
+public struct KliUsageConfig: Codable, Sendable, Equatable {
+    public var autocompactEnabled: Bool
+    public var autocompactThresholdPct: Int
+    public var autocompactCooldownSec: Int?
+
+    public init(autocompactEnabled: Bool = true, autocompactThresholdPct: Int = 80, autocompactCooldownSec: Int? = 120) {
+        self.autocompactEnabled = autocompactEnabled
+        self.autocompactThresholdPct = autocompactThresholdPct
+        self.autocompactCooldownSec = autocompactCooldownSec
+    }
+}
+
 public struct KliUsageSnapshot: Codable, Sendable, Equatable {
+    public let config: KliUsageConfig?
     public let fiveHour: KliQuotaWindow?
     public let daily: KliQuotaWindow?
     public let weekly: KliQuotaWindow?

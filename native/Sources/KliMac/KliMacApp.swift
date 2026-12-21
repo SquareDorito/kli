@@ -14,12 +14,7 @@ struct KliMacApp: App {
             ?? ProcessInfo.processInfo.environment["KLI_AUTH_TOKEN"]
         let kliStore = KliStore(config: KliServerConfig(baseURL: savedURL, authToken: savedToken))
         _store = State(initialValue: kliStore)
-        let savedTheme = UserDefaults.standard.string(forKey: "kli-theme") ?? "dark"
-        let savedFontSize = UserDefaults.standard.double(forKey: "kli-term-font-size")
-        KliTerminalTheme.apply(
-            dark: savedTheme != "light",
-            fontSize: savedFontSize >= 9 ? Float(savedFontSize) : 12
-        )
+        KliTerminalTheme.applyFromDefaults()
         kliStore.start()
         NSApplication.shared.setActivationPolicy(.regular)
     }
@@ -47,6 +42,13 @@ struct KliMacApp: App {
                 }
                 .keyboardShortcut(.downArrow, modifiers: [.option])
 
+                Button("Compact Active Worker") {
+                    if let active = store.activeSessionName {
+                        store.compactSession(active)
+                    }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("Refresh") {
@@ -54,6 +56,10 @@ struct KliMacApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command])
             }
+        }
+
+        Settings {
+            SettingsView(store: store)
         }
 
         MenuBarExtra {

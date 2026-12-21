@@ -5,8 +5,15 @@ import SwiftUI
 struct WorkspaceView: View {
     @Bindable var store: KliStore
     @AppStorage("kli-theme") private var themeName: String = "dark"
+    @AppStorage("kli-term-font-family") private var fontFamily: String = ""
     @AppStorage("kli-term-font-size") private var fontSize: Double = 12
+    @AppStorage("kli-term-padding-x") private var paddingX: Double = 12
+    @AppStorage("kli-term-padding-y") private var paddingY: Double = 10
+    @AppStorage("kli-term-cursor-style") private var cursorStyle: String = "bar"
+    @AppStorage("kli-term-cursor-blink") private var cursorBlink: Bool = true
     @StateObject private var pool = GhosttySessionPool()
+    @State private var showCompactPopover: Bool = false
+    @State private var codexPctDraft: Double = 80
     @State private var tokenDraft: String = ""
     @State private var serverURLDraft: String = "http://127.0.0.1:3001"
 
@@ -48,16 +55,25 @@ struct WorkspaceView: View {
         }
         .onChange(of: themeName) { _, nextTheme in
             let dark = nextTheme != "light"
-            KliTerminalTheme.apply(dark: dark, fontSize: Float(fontSize))
+            KliTerminalTheme.applyFromDefaults()
             store.setTheme(dark ? "dark" : "light")
+        }
+        .onChange(of: fontFamily) { _, _ in
+            KliTerminalTheme.applyFromDefaults()
+        }
+        .onChange(of: cursorStyle) { _, _ in
+            KliTerminalTheme.applyFromDefaults()
+        }
+        .onChange(of: cursorBlink) { _, _ in
+            KliTerminalTheme.applyFromDefaults()
         }
         .onChange(of: fontSize) { _, nextSize in
             let clamped = Float(min(24, max(9, nextSize)))
-            KliTerminalTheme.apply(dark: isDark, fontSize: clamped)
+            KliTerminalTheme.applyFromDefaults()
             pool.updateFontSize(clamped)
         }
         .onAppear {
-            KliTerminalTheme.apply(dark: isDark, fontSize: Float(fontSize))
+            KliTerminalTheme.applyFromDefaults()
             syncActiveSurface()
         }
         .sheet(isPresented: $store.needsAuth) {
@@ -140,6 +156,12 @@ struct WorkspaceView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help("Refresh projects & workers")
+            }
+            ToolbarItem(placement: .automatic) {
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                }
+                .help("Settings (⌘,)")
             }
         }
     }
@@ -227,6 +249,36 @@ struct WorkspaceView: View {
                         .foregroundStyle(providerColor(active.providerTag))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     Spacer()
+                    if active.workerKind == "agy" || active.workerKind == "codex" {
+                        Button {
+                            codexPctDraft = Double(active.codexCompactPct ?? 80)
+                            showCompactPopover.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 10))
+                                if active.workerKind == "codex" {
+                                    Text(active.codexCompactPct.map { "Auto \($0)%" } ?? "Compact")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                } else {
+                                    let enabled = store.usage?.config?.autocompactEnabled ?? true
+                                    let thresh = store.usage?.config?.autocompactThresholdPct ?? 80
+                                    Text(enabled ? "Auto \(thresh)%" : "Compact")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(borderSubtle.opacity(0.5))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Auto-compact settings & manual /compact (⌘⇧C)")
+                        .popover(isPresented: $showCompactPopover, arrowEdge: .bottom) {
+                            compactPopover(for: active)
+                        }
+                    }
+
                     HStack(spacing: 2) {
                         Button("A-") { fontSize = max(9, fontSize - 1) }
                             .buttonStyle(.borderless)
@@ -268,6 +320,8 @@ struct WorkspaceView: View {
                 ForEach(pool.entries) { entry in
                     let isVisible = entry.id == store.activeSessionName
                     TerminalSurfaceView(context: entry.state)
+                        .padding(.horizontal, paddingX)
+                        .padding(.vertical, paddingY)
                         .opacity(isVisible ? 1 : 0)
                         .allowsHitTesting(isVisible)
                 }
@@ -284,6 +338,71 @@ struct WorkspaceView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func compactPopover(for session: KliSession) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(session.workerKind == "codex" ? "Codex Auto-Compact" : "agy Auto-Compact")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button("Compact Now") {
+                    store.compactSession(session.tmuxName)
+                    showCompactPopover = false
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+
+            Divider()
+
+            if session.workerKind == "codex" {
+                HStack {
+                    Text("Threshold (next launch)")
+                        .font(.caption)
+                    Spacer()
+                    Text("\(Int(codexPctDraft))%")
+                        .font(.system(size: 11, design: .monospaced))
+                }
+                Slider(value: $codexPctDraft, in: 10 ... 99, step: 5)
+                HStack {
+                    Button("Reset Default") {
+                        store.setCodexCompaction(session.tmuxName, pct: nil)
+                        showCompactPopover = false
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                    Button("Save") {
+                        store.setCodexCompaction(session.tmuxName, pct: Int(codexPctDraft))
+                        showCompactPopover = false
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else {
+                let isEnabled = Binding<Bool>(
+                    get: { store.usage?.config?.autocompactEnabled ?? true },
+                    set: { store.updateUsageConfig(enabled: $0) }
+                )
+                let thresh = Binding<Double>(
+                    get: { Double(store.usage?.config?.autocompactThresholdPct ?? 80) },
+                    set: { store.updateUsageConfig(thresholdPct: Int($0)) }
+                )
+                Toggle("Auto-send /compact when idle", isOn: isEnabled)
+                    .font(.caption)
+                HStack {
+                    Text("Threshold")
+                        .font(.caption)
+                    Slider(value: thresh, in: 20 ... 95, step: 5)
+                    Text("\(Int(thresh.wrappedValue))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(width: 34, alignment: .trailing)
+                }
+                .disabled(!isEnabled.wrappedValue)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
     }
 
     private var authSheet: some View {

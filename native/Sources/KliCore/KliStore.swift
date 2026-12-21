@@ -164,6 +164,27 @@ public final class KliStore {
         }
     }
 
+    public func compactSession(_ tmuxName: String) {
+        Task {
+            try? await api.compactSession(tmuxName)
+        }
+    }
+
+    public func updateUsageConfig(enabled: Bool? = nil, thresholdPct: Int? = nil) {
+        Task {
+            if let snap = try? await api.updateUsageConfig(enabled: enabled, thresholdPct: thresholdPct) {
+                usage = snap
+            }
+        }
+    }
+
+    public func setCodexCompaction(_ tmuxName: String, pct: Int?) {
+        Task {
+            try? await api.setCodexCompaction(tmuxName, pct: pct)
+            await refresh(reconcile: false)
+        }
+    }
+
     private func startEventStream() {
         eventTask?.cancel()
         eventTask = Task { [weak self] in
@@ -218,7 +239,9 @@ public final class KliStore {
                         mode: s.mode,
                         effort: s.effort,
                         suspended: s.suspended,
-                        paneCount: s.paneCount
+                        paneCount: s.paneCount,
+                        codexCompactPct: s.codexCompactPct,
+                        codexCompactTokenLimit: s.codexCompactTokenLimit
                     )
                 }
             }

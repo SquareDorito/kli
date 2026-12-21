@@ -118,6 +118,31 @@ public actor KliAPIClient {
         _ = try await send(req)
     }
 
+    public func compactSession(_ tmuxName: String) async throws {
+        let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
+        let req = try makeRequest(path: "/api/sessions/\(encoded)/compact", method: "POST")
+        _ = try await send(req)
+    }
+
+    public func updateUsageConfig(enabled: Bool? = nil, thresholdPct: Int? = nil) async throws -> KliUsageSnapshot? {
+        var payload: [String: Any] = [:]
+        if let enabled { payload["autocompactEnabled"] = enabled }
+        if let thresholdPct { payload["autocompactThresholdPct"] = thresholdPct }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/usage/config", method: "PATCH", body: body)
+        let data = try await send(req)
+        struct Resp: Codable { let snapshot: KliUsageSnapshot? }
+        return try? decoder.decode(Resp.self, from: data).snapshot
+    }
+
+    public func setCodexCompaction(_ tmuxName: String, pct: Int?) async throws {
+        let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
+        let payload: [String: Any] = ["pct": pct as Any]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/sessions/\(encoded)/codex-compaction", method: "PATCH", body: body)
+        _ = try await send(req)
+    }
+
     public func eventsWebSocketURL() -> URL? {
         guard var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: true) else {
             return nil

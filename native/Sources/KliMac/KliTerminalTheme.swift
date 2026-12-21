@@ -42,34 +42,71 @@ enum KliTerminalTheme {
         }
     )
 
-    static func resolvePreferredFontFamily() -> String {
+    static let preferredFontOrder = [
+        "Iosevka Nerd Font Mono",
+        "Iosevka Nerd Font",
+        "MesloLGS NF",
+        "JetBrains Mono",
+        "Fira Code",
+        "SF Mono",
+        "Menlo",
+        "Monaco",
+    ]
+
+    static func availableMonospaceFontFamilies() -> [String] {
+        let all = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let installed = Set(all)
+        var ordered: [String] = []
+        for name in preferredFontOrder where installed.contains(name) {
+            ordered.append(name)
+        }
+        let extras = all.filter { family in
+            !ordered.contains(family)
+                && (family.localizedCaseInsensitiveContains("mono")
+                    || family.localizedCaseInsensitiveContains("nerd")
+                    || family.localizedCaseInsensitiveContains("code")
+                    || family.localizedCaseInsensitiveContains("iosevka")
+                    || family.localizedCaseInsensitiveContains("meslo"))
+        }.sorted()
+        ordered.append(contentsOf: extras)
+        return ordered.isEmpty ? ["Menlo"] : ordered
+    }
+
+    static func resolvePreferredFontFamily(_ override: String? = nil) -> String {
         let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
         let installed = Set(families)
-        let preferred = [
-            "Iosevka Nerd Font Mono",
-            "Iosevka Nerd Font",
-            "MesloLGS NF",
-            "JetBrains Mono",
-            "SF Mono",
-            "Menlo",
-        ]
-        for family in preferred where installed.contains(family) {
+        if let override, !override.isEmpty, installed.contains(override) {
+            return override
+        }
+        for family in preferredFontOrder where installed.contains(family) {
             return family
         }
         return "Menlo"
     }
 
-    static func apply(dark: Bool, fontSize: Float = 12) {
+    static func apply(
+        dark: Bool,
+        fontSize: Float = 12,
+        fontFamily overrideFamily: String? = nil,
+        cursorStyleRaw: String = "bar",
+        cursorBlink: Bool = true
+    ) {
         NSApplication.shared.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
 
-        let fontFamily = resolvePreferredFontFamily()
+        let fontFamily = resolvePreferredFontFamily(overrideFamily)
+        let cursorStyle: TerminalCursorStyle = switch cursorStyleRaw {
+        case "block": .block
+        case "underline": .underline
+        default: .bar
+        }
+
         let baseConfig = TerminalConfiguration { builder in
             builder.withFontFamily(fontFamily)
             builder.withFontSize(fontSize)
-            builder.withCursorStyle(.bar)
-            builder.withCursorStyleBlink(true)
-            builder.withWindowPaddingX(8)
-            builder.withWindowPaddingY(6)
+            builder.withCursorStyle(cursorStyle)
+            builder.withCursorStyleBlink(cursorBlink)
+            builder.withWindowPaddingX(0)
+            builder.withWindowPaddingY(0)
             builder.withCustom("clipboard-read", "allow")
             builder.withCustom("clipboard-write", "allow")
             builder.withCustom("copy-on-select", "clipboard")
@@ -82,20 +119,33 @@ enum KliTerminalTheme {
         controller.setColorScheme(dark ? .dark : .light)
         let ok = controller.setTerminalConfiguration(baseConfig)
         if !ok {
-            // Fallback without custom directives in case a Ghostty build rejects one
             let safeConfig = TerminalConfiguration { builder in
                 builder.withFontFamily(fontFamily)
                 builder.withFontSize(fontSize)
-                builder.withCursorStyle(.bar)
-                builder.withCursorStyleBlink(true)
-                builder.withWindowPaddingX(8)
-                builder.withWindowPaddingY(6)
+                builder.withCursorStyle(cursorStyle)
+                builder.withCursorStyleBlink(cursorBlink)
             }
             _ = controller.setTerminalConfiguration(safeConfig)
             if let issue = controller.lastConfigurationIssue {
                 fputs("[KliMac] Ghostty config fallback used (\(issue))\n", stderr)
             }
         }
+    }
+
+    static func applyFromDefaults() {
+        let defaults = UserDefaults.standard
+        let dark = (defaults.string(forKey: "kli-theme") ?? "dark") != "light"
+        let size = defaults.double(forKey: "kli-term-font-size")
+        let fontFamily = defaults.string(forKey: "kli-term-font-family")
+        let cursorStyle = defaults.string(forKey: "kli-term-cursor-style") ?? "bar"
+        let cursorBlink = defaults.object(forKey: "kli-term-cursor-blink") as? Bool ?? true
+        apply(
+            dark: dark,
+            fontSize: size >= 9 ? Float(size) : 12,
+            fontFamily: fontFamily,
+            cursorStyleRaw: cursorStyle,
+            cursorBlink: cursorBlink
+        )
     }
 
     static func resolveTmuxPath() -> String {
