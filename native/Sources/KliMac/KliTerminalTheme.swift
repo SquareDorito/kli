@@ -42,9 +42,10 @@ enum KliTerminalTheme {
         }
     )
 
-    static let preferredFontOrder = [
+    nonisolated static let preferredFontOrder = [
         "Iosevka Nerd Font Mono",
         "Iosevka Nerd Font",
+        "Iosevka Nerd Font Propo",
         "MesloLGS NF",
         "JetBrains Mono",
         "Fira Code",
@@ -53,8 +54,20 @@ enum KliTerminalTheme {
         "Monaco",
     ]
 
-    static func availableMonospaceFontFamilies() -> [String] {
-        let all = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+    nonisolated static let preferredAppFontOrder = [
+        "Iosevka Nerd Font",
+        "Iosevka Nerd Font Mono",
+        "Iosevka Nerd Font Propo",
+        "MesloLGS NF",
+        "JetBrains Mono",
+        "Fira Code",
+        "SF Mono",
+        "Menlo",
+    ]
+
+    nonisolated static func availableMonospaceFontFamilies() -> [String] {
+        let all = ((CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? [])
+            .filter { !$0.hasPrefix(".") }
         let installed = Set(all)
         var ordered: [String] = []
         for name in preferredFontOrder where installed.contains(name) {
@@ -72,7 +85,20 @@ enum KliTerminalTheme {
         return ordered.isEmpty ? ["Menlo"] : ordered
     }
 
-    static func resolvePreferredFontFamily(_ override: String? = nil) -> String {
+    nonisolated static func availableAppFontFamilies() -> [String] {
+        let all = ((CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? [])
+            .filter { !$0.hasPrefix(".") }
+        let installed = Set(all)
+        var ordered: [String] = []
+        for name in preferredAppFontOrder where installed.contains(name) {
+            ordered.append(name)
+        }
+        let remaining = all.filter { !ordered.contains($0) }.sorted()
+        ordered.append(contentsOf: remaining)
+        return ordered
+    }
+
+    nonisolated static func resolvePreferredFontFamily(_ override: String? = nil) -> String {
         let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
         let installed = Set(families)
         if let override, !override.isEmpty, installed.contains(override) {
@@ -82,6 +108,18 @@ enum KliTerminalTheme {
             return family
         }
         return "Menlo"
+    }
+
+    nonisolated static func resolvePreferredAppFontFamily(_ override: String? = nil) -> String {
+        let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let installed = Set(families)
+        if let override, !override.isEmpty, installed.contains(override) {
+            return override
+        }
+        for family in preferredAppFontOrder where installed.contains(family) {
+            return family
+        }
+        return KliAppTypography.systemFamilyTag
     }
 
     static func apply(

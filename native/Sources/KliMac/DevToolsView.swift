@@ -5,6 +5,7 @@ import SwiftUI
 struct DevToolsView: View {
     @Bindable var store: KliStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kliTypography) private var typo
 
     enum ToolTab: String, CaseIterable, Identifiable {
         case servers = "Dev Servers"
@@ -45,12 +46,12 @@ struct DevToolsView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Text(errorMessage)
-                        .font(.caption)
+                        .font(typo.caption)
                         .lineLimit(2)
                     Spacer()
                     Button("Dismiss") { self.errorMessage = nil }
                         .buttonStyle(.borderless)
-                        .font(.caption)
+                        .font(typo.caption)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
@@ -62,7 +63,7 @@ struct DevToolsView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Text(statusBanner)
-                        .font(.caption)
+                        .font(typo.caption)
                     Spacer()
                 }
                 .padding(.horizontal, 14)
@@ -108,7 +109,7 @@ struct DevToolsView: View {
             Image(systemName: "wrench.and.screwdriver")
                 .foregroundStyle(Color.accentColor)
             Text("Dev Tools")
-                .font(.headline)
+                .font(typo.headline)
 
             Picker("", selection: $selectedTab) {
                 ForEach(ToolTab.allCases) { tab in
@@ -156,7 +157,7 @@ struct DevToolsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let devServers {
                     Text("Project Dev Servers")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(typo.sectionHeader)
                         .foregroundStyle(.secondary)
 
                     ForEach(devServers.projects) { proj in
@@ -167,7 +168,7 @@ struct DevToolsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(proj.projectName)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(typo.bodyMedium)
                                     if let fw = proj.framework, !fw.isEmpty {
                                         pill(fw, color: .secondary)
                                     }
@@ -179,13 +180,13 @@ struct DevToolsView: View {
                                                 }
                                             }
                                             .buttonStyle(.borderless)
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .font(typo.mono(delta: -1.5, weight: .semibold))
                                             .foregroundStyle(Color.accentColor)
                                         }
                                     }
                                 }
                                 Text(proj.savedCommand?.isEmpty == false ? proj.savedCommand! : (proj.defaultCommand ?? proj.projectPath))
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(typo.mono(delta: -1.5))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
@@ -214,7 +215,7 @@ struct DevToolsView: View {
 
                     if !devServers.unassignedServers.isEmpty {
                         Text("Other Listening Local Servers")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(typo.sectionHeader)
                             .foregroundStyle(.secondary)
                             .padding(.top, 6)
 
@@ -227,21 +228,21 @@ struct DevToolsView: View {
                                         }
                                     }
                                     .buttonStyle(.borderless)
-                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .font(typo.mono(delta: -1.5, weight: .semibold))
                                     .foregroundStyle(Color.accentColor)
                                 }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(srv.command ?? "process")
-                                        .font(.system(size: 12, weight: .medium))
+                                        .font(typo.font(delta: -1.0, weight: .medium))
                                     Text(srv.cwd ?? srv.cmdline ?? "")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(typo.mono(delta: -2.0))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
                                 if let pid = srv.pid {
                                     Text("PID \(pid)")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(typo.mono(delta: -2.0))
                                         .foregroundStyle(.secondary)
                                     Button("Kill", role: .destructive) {
                                         Task {
@@ -283,7 +284,7 @@ struct DevToolsView: View {
                             .fill(docker.running ? Color.green : Color.orange)
                             .frame(width: 9, height: 9)
                         Text(docker.running ? "Docker Daemon Running" : "Docker Daemon Stopped")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(typo.bodySemibold)
                         Spacer()
                         if !docker.running, let app = docker.desktopApp {
                             Button("Launch \(app)") {
@@ -306,13 +307,13 @@ struct DevToolsView: View {
 
                     if let err = docker.error, !docker.running {
                         Text(err)
-                            .font(.caption)
+                            .font(typo.caption)
                             .foregroundStyle(.secondary)
                     }
 
                     if docker.running && docker.containers.isEmpty {
                         Text("No Docker containers found (`docker ps -a`).")
-                            .font(.subheadline)
+                            .font(typo.subheadline)
                             .foregroundStyle(.secondary)
                             .padding(.top, 12)
                     }
@@ -325,16 +326,16 @@ struct DevToolsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(c.name)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(typo.bodyMedium)
                                     pill(c.state, color: c.running ? .green : .secondary)
                                 }
                                 Text("\(c.image) • \(c.status)")
-                                    .font(.system(size: 11))
+                                    .font(typo.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 if !c.ports.isEmpty {
                                     Text(c.ports)
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(typo.mono(delta: -2.0))
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                 }
@@ -383,10 +384,10 @@ struct DevToolsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(vercel.project ?? selectedProject?.displayName ?? "Vercel Project")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(typo.title)
                             if let ctx = vercel.contextName {
                                 Text("Team / Scope: \(ctx)")
-                                    .font(.caption)
+                                    .font(typo.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -415,7 +416,7 @@ struct DevToolsView: View {
                     // Free-tier Gemini Key -> Vercel atomic flow
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Provision Free-Tier Gemini Key → Vercel (Zero-Leak)")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(typo.sectionHeader)
                         HStack {
                             TextField("Unbilled GCP Project ID (e.g. my-free-proj)", text: $gcpProjectForGemini)
                                 .textFieldStyle(.roundedBorder)
@@ -447,7 +448,7 @@ struct DevToolsView: View {
 
                     if let names = vercel.envVarNames, !names.isEmpty {
                         Text("Environment Variables (\(names.count)) — names only")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(typo.sectionHeader)
                             .foregroundStyle(.secondary)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -459,7 +460,7 @@ struct DevToolsView: View {
                     }
 
                     Text("Recent Deployments")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(typo.sectionHeader)
                         .foregroundStyle(.secondary)
 
                     if let deps = vercel.deployments, !deps.isEmpty {
@@ -468,10 +469,10 @@ struct DevToolsView: View {
                                 pill(dep.state ?? "UNKNOWN", color: deploymentColor(dep.state))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(dep.gitCommitMessage ?? dep.url ?? dep.name ?? "Deployment")
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(typo.font(delta: -0.5, weight: .medium))
                                         .lineLimit(1)
                                     Text([dep.target, dep.gitBranch, dep.gitCommitSha].compactMap { $0 }.joined(separator: " • "))
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(typo.mono(delta: -2.0))
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -488,7 +489,7 @@ struct DevToolsView: View {
                         }
                     } else {
                         Text(vercel.deploymentsError ?? "No deployments returned for this project.")
-                            .font(.caption)
+                            .font(typo.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else if isLoading {
@@ -496,7 +497,7 @@ struct DevToolsView: View {
                         .frame(maxWidth: .infinity, minHeight: 200)
                 } else {
                     Text("Select a Vercel-linked project and click Refresh.")
-                        .font(.subheadline)
+                        .font(typo.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -513,7 +514,7 @@ struct DevToolsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Tone Design System — \(selectedProject?.displayName ?? "")")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(typo.font(delta: -0.5, weight: .semibold))
                         Spacer()
                         if let picker = toneStatus?.pickerUrl, let url = URL(string: picker) {
                             Button("Open Tone Picker") { NSWorkspace.shared.open(url) }
@@ -541,7 +542,7 @@ struct DevToolsView: View {
                             pill(proj.hasTokensCss ? "tokens.css ✓" : "tokens.css missing", color: proj.hasTokensCss ? .green : .orange)
                             if let archs = toneStatus?.archetypes, !archs.isEmpty {
                                 Text("\(archs.count) presets available")
-                                    .font(.caption)
+                                    .font(typo.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -554,10 +555,10 @@ struct DevToolsView: View {
                 // GCP section
                 HStack {
                     Text("GCP Projects")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(typo.font(delta: -0.5, weight: .semibold))
                     if let acct = gcpResponse?.activeAccount {
                         Text("(\(acct))")
-                            .font(.caption)
+                            .font(typo.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -571,10 +572,10 @@ struct DevToolsView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(proj.projectId)
-                                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                                    .font(typo.mono(delta: -0.5, weight: .medium))
                                 if let name = proj.name, name != proj.projectId {
                                     Text(name)
-                                        .font(.caption)
+                                        .font(typo.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
@@ -609,7 +610,7 @@ struct DevToolsView: View {
 
     private func pill(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .font(typo.badge)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.16))

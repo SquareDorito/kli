@@ -17,6 +17,7 @@ struct CommandPaletteView: View {
     let onToggleTheme: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kliTypography) private var typo
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
     @FocusState private var isSearchFocused: Bool
@@ -194,7 +195,7 @@ struct CommandPaletteView: View {
                     .foregroundStyle(.secondary)
                 TextField("Jump to worker or run a command…", text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .font(typo.font(delta: 1.0))
                     .focused($isSearchFocused)
                     .onSubmit {
                         runSelected()
@@ -228,17 +229,17 @@ struct CommandPaletteView: View {
                                         .frame(width: 20)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(item.title)
-                                            .font(.system(size: 13, weight: .medium))
+                                            .font(typo.bodyMedium)
                                             .lineLimit(1)
                                         Text(item.subtitle)
-                                            .font(.system(size: 11))
+                                            .font(typo.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
                                     Spacer()
                                     if let badge = item.badge {
                                         Text(badge)
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .font(typo.badge)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Color.secondary.opacity(0.16))

@@ -5,6 +5,7 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var store: KliStore
+    @Environment(\.kliTypography) private var typo
     @AppStorage("kli-theme") private var themeName: String = "dark"
     @AppStorage("kli-term-font-family") private var fontFamily: String = ""
     @AppStorage("kli-term-font-size") private var fontSize: Double = 12
@@ -104,9 +105,11 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $store.needsAuth) {
             authSheet
+                .kliAppTypography()
         }
         .sheet(isPresented: $store.showNewWorkerSheet) {
             NewWorkerSheet(store: store)
+                .kliAppTypography()
         }
         .sheet(isPresented: $store.showCommandPalette) {
             CommandPaletteView(
@@ -114,9 +117,11 @@ struct WorkspaceView: View {
                 onAddProject: { pickAndAddProject() },
                 onToggleTheme: { themeName = isDark ? "light" : "dark" }
             )
+            .kliAppTypography()
         }
         .sheet(isPresented: $store.showDevToolsSheet) {
             DevToolsView(store: store)
+                .kliAppTypography()
         }
     }
 
@@ -195,13 +200,13 @@ struct WorkspaceView: View {
                         .buttonStyle(.borderless)
 
                         Text(project.displayName)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(typo.font(delta: -1.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
                         if isCollapsed && !workers.isEmpty {
                             Text("\(workers.count)")
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(typo.micro)
                                 .foregroundStyle(.tertiary)
                         }
 
@@ -214,14 +219,14 @@ struct WorkspaceView: View {
                                 }
                             }
                             .buttonStyle(.borderless)
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .font(typo.micro)
                             .foregroundStyle(accentCyan)
                             .help("Open http://localhost:\(port)")
                         }
 
                         if let branch = project.branch, !branch.isEmpty {
                             Text(branch)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(typo.mono(delta: -3.0))
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
                         }
@@ -246,10 +251,14 @@ struct WorkspaceView: View {
                 }
             }
             if !orphans.isEmpty {
-                Section("Standalone") {
+                Section {
                     ForEach(orphans) { sess in
                         workerRow(sess, project: nil)
                     }
+                } header: {
+                    Text("Standalone")
+                        .font(typo.font(delta: -1.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -332,7 +341,7 @@ struct WorkspaceView: View {
             }
 
             Text(sess.providerTag)
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .font(typo.micro)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(providerColor(sess.providerTag).opacity(0.18))
@@ -340,7 +349,7 @@ struct WorkspaceView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
 
             Text(display)
-                .font(.system(size: 12.5))
+                .font(typo.font(delta: -0.5))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .opacity(sess.isSuspended ? 0.6 : 1)
@@ -354,7 +363,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .font(typo.micro)
                 .foregroundStyle(accentCyan)
             }
         }
@@ -399,7 +408,7 @@ struct WorkspaceView: View {
                     if renamingSessionName == active.tmuxName {
                         TextField("Worker name", text: $renameDraft)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12.5))
+                            .font(typo.font(delta: -0.5))
                             .frame(maxWidth: 240)
                             .onSubmit { commitRename() }
                             .onExitCommand { renamingSessionName = nil }
@@ -407,7 +416,7 @@ struct WorkspaceView: View {
                             .controlSize(.small)
                     } else {
                         Text(active.label)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(typo.bodyMedium)
                             .lineLimit(1)
                             .help("Double-click to rename")
                             .onTapGesture(count: 2) {
@@ -416,7 +425,7 @@ struct WorkspaceView: View {
                     }
 
                     Text(active.providerTag)
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .font(typo.micro)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(providerColor(active.providerTag).opacity(0.16))
@@ -439,19 +448,19 @@ struct WorkspaceView: View {
                                     let defaultPct = store.usage?.config?.codexAutocompactThresholdPct ?? 80
                                     if let custom = active.codexCompactPct {
                                         Text("Auto \(custom)%")
-                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .font(typo.mono(delta: -2.0))
                                     } else if defaultEnabled {
                                         Text("Auto \(defaultPct)%")
-                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .font(typo.mono(delta: -2.0))
                                     } else {
                                         Text("Compact")
-                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .font(typo.mono(delta: -2.0))
                                     }
                                 } else {
                                     let enabled = store.usage?.config?.autocompactEnabled ?? true
                                     let thresh = store.usage?.config?.autocompactThresholdPct ?? 80
                                     Text(enabled ? "Auto \(thresh)%" : "Compact")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .font(typo.mono(delta: -2.0))
                                 }
                             }
                             .padding(.horizontal, 6)
@@ -463,20 +472,21 @@ struct WorkspaceView: View {
                         .help("Auto-compact settings & manual /compact (⌘⇧C)")
                         .popover(isPresented: $showCompactPopover, arrowEdge: .bottom) {
                             compactPopover(for: active)
+                                .kliAppTypography()
                         }
                     }
 
                     HStack(spacing: 2) {
                         Button("A-") { fontSize = max(9, fontSize - 1) }
                             .buttonStyle(.borderless)
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(typo.mono(delta: -2.0))
                         Text("\(Int(fontSize))px")
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(typo.mono(delta: -2.0))
                             .foregroundStyle(.secondary)
                             .onTapGesture { fontSize = 12 }
                         Button("A+") { fontSize = min(24, fontSize + 1) }
                             .buttonStyle(.borderless)
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(typo.mono(delta: -2.0))
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -517,15 +527,15 @@ struct WorkspaceView: View {
                     VStack(spacing: 8) {
                         ProgressView()
                         Text("Restarting \(active.label)…")
-                            .font(.subheadline)
+                            .font(typo.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 } else if store.activeSession == nil {
                     VStack(spacing: 8) {
                         Text("KLI Native (libghostty)")
-                            .font(.headline)
+                            .font(typo.headline)
                         Text(store.lastError ?? "Select a worker from the sidebar or press ⌘N to start one.")
-                            .font(.subheadline)
+                            .font(typo.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -538,7 +548,7 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(session.workerKind == "codex" ? "Codex Auto-Compact" : "agy Auto-Compact")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(typo.font(delta: -0.5, weight: .semibold))
                 Spacer()
                 Button("Compact Now") {
                     store.compactSession(session.tmuxName)
@@ -558,15 +568,15 @@ struct WorkspaceView: View {
                         ? "Worker override: \(session.codexCompactPct!)% (global default: \(defaultEnabled ? "\(defaultPct)%" : "off"))"
                         : "Using global Codex default: \(defaultEnabled ? "\(defaultPct)%" : "off")"
                 )
-                .font(.caption)
+                .font(typo.caption)
                 .foregroundStyle(.secondary)
 
                 HStack {
                     Text("Per-worker threshold")
-                        .font(.caption)
+                        .font(typo.caption)
                     Spacer()
                     Text("\(Int(codexPctDraft))%")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(typo.mono(delta: -1.5))
                 }
                 Slider(value: $codexPctDraft, in: 10 ... 95, step: 5)
                 HStack {
@@ -598,14 +608,14 @@ struct WorkspaceView: View {
                     set: { store.updateUsageConfig(thresholdPct: Int($0)) }
                 )
                 Toggle("Auto-send /compact when idle", isOn: isEnabled)
-                    .font(.caption)
+                    .font(typo.caption)
                 HStack {
                     Text("Threshold")
-                        .font(.caption)
+                        .font(typo.caption)
                     Slider(value: thresh, in: 20 ... 95, step: 5)
                     Text("\(Int(thresh.wrappedValue))%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 34, alignment: .trailing)
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 38, alignment: .trailing)
                 }
                 .disabled(!isEnabled.wrappedValue)
             }
@@ -617,7 +627,7 @@ struct WorkspaceView: View {
     private var authSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connect to KLI Server")
-                .font(.headline)
+                .font(typo.headline)
             TextField("Server URL", text: $serverURLDraft)
                 .textFieldStyle(.roundedBorder)
             SecureField("KLI Auth Token / PIN", text: $tokenDraft)

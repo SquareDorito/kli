@@ -4,6 +4,7 @@ import SwiftUI
 struct NewWorkerSheet: View {
     @Bindable var store: KliStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kliTypography) private var typo
 
     @State private var selectedProjectId: String = "__home__"
     @State private var kind: String = "agy"
@@ -23,7 +24,7 @@ struct NewWorkerSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("New Worker", systemImage: "terminal")
-                    .font(.headline)
+                    .font(typo.headline)
                 Spacer()
                 Button {
                     dismiss()
@@ -89,7 +90,7 @@ struct NewWorkerSheet: View {
 
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.caption)
+                    .font(typo.caption)
                     .foregroundStyle(.red)
             }
 

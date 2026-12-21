@@ -3,14 +3,23 @@ import SwiftUI
 
 struct SettingsView: View {
     @Bindable var store: KliStore
+    @Environment(\.kliTypography) private var typo
 
     @AppStorage("kli-theme") private var themeName: String = "dark"
+
+    // App UI typography
+    @AppStorage("kli-app-font-family") private var appFontFamily: String = ""
+    @AppStorage("kli-app-font-size") private var appFontSize: Double = KliAppTypography.defaultSize
+
+    // Terminal appearance
     @AppStorage("kli-term-font-family") private var fontFamily: String = ""
     @AppStorage("kli-term-font-size") private var fontSize: Double = 12
     @AppStorage("kli-term-padding-x") private var paddingX: Double = 12
     @AppStorage("kli-term-padding-y") private var paddingY: Double = 10
     @AppStorage("kli-term-cursor-style") private var cursorStyle: String = "bar"
     @AppStorage("kli-term-cursor-blink") private var cursorBlink: Bool = true
+
+    // General
     @AppStorage("kli-global-hotkey") private var globalHotkey: String = GlobalHotkeyPreset.cmdShiftK.rawValue
     @AppStorage("kli-notifications-enabled") private var notificationsEnabled: Bool = true
 
@@ -20,14 +29,15 @@ struct SettingsView: View {
     @State private var autocompactThreshold: Double = 80
     @State private var codexAutocompactEnabled: Bool = true
     @State private var codexAutocompactThreshold: Double = 80
-    @State private var fonts: [String] = []
+    @State private var appFonts: [String] = []
+    @State private var terminalFonts: [String] = []
     @State private var savedBanner: String?
 
     var body: some View {
         TabView {
-            terminalTab
+            appearanceTab
                 .tabItem {
-                    Label("Terminal", systemImage: "terminal")
+                    Label("Appearance", systemImage: "textformat")
                 }
 
             autocompactTab
@@ -46,10 +56,14 @@ struct SettingsView: View {
                 }
         }
         .padding(16)
-        .frame(width: 500, height: 390)
+        .frame(width: 540, height: 560)
         .preferredColorScheme(themeName != "light" ? .dark : .light)
         .onAppear {
-            fonts = KliTerminalTheme.availableMonospaceFontFamilies()
+            appFonts = KliTerminalTheme.availableAppFontFamilies()
+            terminalFonts = KliTerminalTheme.availableMonospaceFontFamilies()
+            if appFontFamily.isEmpty {
+                appFontFamily = KliTerminalTheme.resolvePreferredAppFontFamily()
+            }
             if fontFamily.isEmpty {
                 fontFamily = KliTerminalTheme.resolvePreferredFontFamily()
             }
@@ -62,65 +76,106 @@ struct SettingsView: View {
         }
     }
 
-    private var terminalTab: some View {
+    private var appearanceTab: some View {
         Form {
-            Picker("Appearance", selection: $themeName) {
-                Text("Dark").tag("dark")
-                Text("Light").tag("light")
-            }
-            .pickerStyle(.segmented)
-
-            Picker("Font Family", selection: $fontFamily) {
-                ForEach(fonts, id: \.self) { fam in
-                    Text(fam).tag(fam)
+            Section {
+                Picker("Theme", selection: $themeName) {
+                    Text("Dark").tag("dark")
+                    Text("Light").tag("light")
                 }
-            }
+                .pickerStyle(.segmented)
 
-            HStack {
-                Text("Font Size")
-                Slider(value: $fontSize, in: 9 ... 24, step: 0.5)
-                Text("\(fontSize, specifier: "%.1f")pt")
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(width: 42, alignment: .trailing)
-            }
-
-            HStack {
-                Text("Horizontal Padding")
-                Slider(value: $paddingX, in: 0 ... 32, step: 1)
-                Text("\(Int(paddingX))px")
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(width: 42, alignment: .trailing)
-            }
-
-            HStack {
-                Text("Vertical Padding")
-                Slider(value: $paddingY, in: 0 ... 32, step: 1)
-                Text("\(Int(paddingY))px")
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(width: 42, alignment: .trailing)
-            }
-
-            Picker("Cursor Style", selection: $cursorStyle) {
-                Text("Bar").tag("bar")
-                Text("Block").tag("block")
-                Text("Underline").tag("underline")
-            }
-            .pickerStyle(.segmented)
-
-            Toggle("Cursor Blink", isOn: $cursorBlink)
-
-            HStack {
-                Spacer()
-                Button("Reset Defaults") {
-                    fontFamily = KliTerminalTheme.resolvePreferredFontFamily()
-                    fontSize = 12
-                    paddingX = 12
-                    paddingY = 10
-                    cursorStyle = "bar"
-                    cursorBlink = true
+                Picker("Font Family", selection: $appFontFamily) {
+                    Text("System (SF Pro)").tag(KliAppTypography.systemFamilyTag)
+                    Divider()
+                    ForEach(appFonts, id: \.self) { fam in
+                        Text(fam).tag(fam)
+                    }
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("Font Size")
+                    Slider(value: $appFontSize, in: 10 ... 18, step: 0.5)
+                    Text("\(appFontSize, specifier: "%.1f")pt")
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 46, alignment: .trailing)
+                }
+
+                HStack {
+                    Text("Applies to sidebar, headers, command palette, dev tools & dialogs.")
+                        .font(typo.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset App") {
+                        appFontFamily = KliTerminalTheme.resolvePreferredAppFontFamily()
+                        appFontSize = KliAppTypography.defaultSize
+                    }
+                    .buttonStyle(.borderless)
+                    .font(typo.caption)
+                    .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("App Interface")
+                    .font(typo.sectionHeader)
+            }
+
+            Section {
+                Picker("Font Family", selection: $fontFamily) {
+                    ForEach(terminalFonts, id: \.self) { fam in
+                        Text(fam).tag(fam)
+                    }
+                }
+
+                HStack {
+                    Text("Font Size")
+                    Slider(value: $fontSize, in: 9 ... 24, step: 0.5)
+                    Text("\(fontSize, specifier: "%.1f")pt")
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 46, alignment: .trailing)
+                }
+
+                HStack {
+                    Text("Horizontal Padding")
+                    Slider(value: $paddingX, in: 0 ... 32, step: 1)
+                    Text("\(Int(paddingX))px")
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 46, alignment: .trailing)
+                }
+
+                HStack {
+                    Text("Vertical Padding")
+                    Slider(value: $paddingY, in: 0 ... 32, step: 1)
+                    Text("\(Int(paddingY))px")
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 46, alignment: .trailing)
+                }
+
+                Picker("Cursor Style", selection: $cursorStyle) {
+                    Text("Bar").tag("bar")
+                    Text("Block").tag("block")
+                    Text("Underline").tag("underline")
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("Cursor Blink", isOn: $cursorBlink)
+
+                HStack {
+                    Spacer()
+                    Button("Reset Terminal") {
+                        fontFamily = KliTerminalTheme.resolvePreferredFontFamily()
+                        fontSize = 12
+                        paddingX = 12
+                        paddingY = 10
+                        cursorStyle = "bar"
+                        cursorBlink = true
+                    }
+                    .buttonStyle(.borderless)
+                    .font(typo.caption)
+                    .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Terminal")
+                    .font(typo.sectionHeader)
             }
         }
         .formStyle(.grouped)
@@ -137,7 +192,7 @@ struct SettingsView: View {
 
     private var autocompactTab: some View {
         Form {
-            Section("agy Workers (Server-Side)") {
+            Section {
                 Toggle("Automatically send /compact", isOn: $autocompactEnabled)
                     .onChange(of: autocompactEnabled) { _, next in
                         store.updateUsageConfig(enabled: next)
@@ -151,13 +206,16 @@ struct SettingsView: View {
                         }
                     }
                     Text("\(Int(autocompactThreshold))%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 38, alignment: .trailing)
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 42, alignment: .trailing)
                 }
                 .disabled(!autocompactEnabled)
+            } header: {
+                Text("agy Workers (Server-Side)")
+                    .font(typo.sectionHeader)
             }
 
-            Section("Codex Workers (Global Default)") {
+            Section {
                 Toggle("Set default model_auto_compact_token_limit", isOn: $codexAutocompactEnabled)
                     .onChange(of: codexAutocompactEnabled) { _, next in
                         store.updateUsageConfig(codexEnabled: next)
@@ -171,14 +229,17 @@ struct SettingsView: View {
                         }
                     }
                     Text("\(Int(codexAutocompactThreshold))%")
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(width: 38, alignment: .trailing)
+                        .font(typo.mono(delta: -1.5))
+                        .frame(width: 42, alignment: .trailing)
                 }
                 .disabled(!codexAutocompactEnabled)
 
                 Text("Applied automatically when launching, waking, or restarting Codex workers unless overridden per worker in the Compact menu.")
-                    .font(.caption)
+                    .font(typo.caption)
                     .foregroundStyle(.secondary)
+            } header: {
+                Text("Codex Workers (Global Default)")
+                    .font(typo.sectionHeader)
             }
         }
         .formStyle(.grouped)
@@ -187,7 +248,7 @@ struct SettingsView: View {
 
     private var shortcutsTab: some View {
         Form {
-            Section("Global Summon Shortcut") {
+            Section {
                 Picker("Show / Hide KLI", selection: $globalHotkey) {
                     ForEach(GlobalHotkeyPreset.allCases) { preset in
                         Text(preset.label).tag(preset.rawValue)
@@ -198,12 +259,18 @@ struct SettingsView: View {
                 }
 
                 Text("Brings KliMac to the front from any app using macOS Carbon hotkeys (no Accessibility permissions required).")
-                    .font(.caption)
+                    .font(typo.caption)
                     .foregroundStyle(.secondary)
+            } header: {
+                Text("Global Summon Shortcut")
+                    .font(typo.sectionHeader)
             }
 
-            Section("Notifications") {
+            Section {
                 Toggle("Alert on worker input, CI events, dev errors & auto-compact", isOn: $notificationsEnabled)
+            } header: {
+                Text("Notifications")
+                    .font(typo.sectionHeader)
             }
         }
         .formStyle(.grouped)
@@ -218,7 +285,7 @@ struct SettingsView: View {
             HStack {
                 if let savedBanner {
                     Text(savedBanner)
-                        .font(.caption)
+                        .font(typo.caption)
                         .foregroundStyle(.green)
                 }
                 Spacer()

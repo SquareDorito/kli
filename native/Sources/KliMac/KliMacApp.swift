@@ -30,6 +30,7 @@ struct KliMacApp: App {
     var body: some Scene {
         WindowGroup("KLI") {
             WorkspaceView(store: store)
+                .kliAppTypography()
                 .frame(minWidth: 900, minHeight: 580)
         }
         .commands {
@@ -89,6 +90,7 @@ struct KliMacApp: App {
 
         Settings {
             SettingsView(store: store)
+                .kliAppTypography()
         }
 
         MenuBarExtra {
