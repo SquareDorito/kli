@@ -216,11 +216,6 @@ struct WorkspaceView: View {
                         .foregroundStyle(providerColor(active.providerTag))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     Spacer()
-                    if let pct = store.usage?.sessions?[active.tmuxName]?.contextPct {
-                        Text("ctx \(Int(pct.rounded()))%")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
                     HStack(spacing: 2) {
                         Button("A-") { fontSize = max(9, fontSize - 1) }
                             .buttonStyle(.borderless)

@@ -29,7 +29,7 @@ final class GhosttySessionPool: ObservableObject {
                 entries.remove(at: lruIdx)
             }
 
-            let state = TerminalViewState()
+            let state = TerminalViewState(controller: TerminalController.shared)
             let cwd = session.currentPath ?? session.projectPath ?? NSHomeDirectory()
             state.configuration = TerminalSurfaceOptions(
                 backend: .exec,
