@@ -1,3 +1,4 @@
+import AppKit
 import GhosttyTerminal
 import KliCore
 import SwiftUI
@@ -11,13 +12,33 @@ struct WorkspaceView: View {
     @AppStorage("kli-term-padding-y") private var paddingY: Double = 10
     @AppStorage("kli-term-cursor-style") private var cursorStyle: String = "bar"
     @AppStorage("kli-term-cursor-blink") private var cursorBlink: Bool = true
+    @AppStorage("kli-collapsed-projects") private var collapsedProjectsRaw: String = ""
+
     @StateObject private var pool = GhosttySessionPool()
     @State private var showCompactPopover: Bool = false
     @State private var codexPctDraft: Double = 80
     @State private var tokenDraft: String = ""
     @State private var serverURLDraft: String = "http://127.0.0.1:3001"
 
+    // Inline worker rename state
+    @State private var renamingSessionName: String?
+    @State private var renameDraft: String = ""
+
     private var isDark: Bool { themeName != "light" }
+
+    private var collapsedProjects: Set<String> {
+        Set(collapsedProjectsRaw.split(separator: ",").map(String.init))
+    }
+
+    private func toggleProjectCollapsed(_ id: String) {
+        var set = collapsedProjects
+        if set.contains(id) {
+            set.remove(id)
+        } else {
+            set.insert(id)
+        }
+        collapsedProjectsRaw = set.sorted().joined(separator: ",")
+    }
 
     // KLI surface colors matched to client/src/index.css
     private var bgSidebar: Color {
@@ -39,13 +60,14 @@ struct WorkspaceView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 220, ideal: 268, max: 360)
+                .navigationSplitViewColumnWidth(min: 225, ideal: 274, max: 360)
         } detail: {
             terminalStage
         }
         .preferredColorScheme(isDark ? .dark : .light)
         .tint(accentCyan)
         .onChange(of: store.activeSessionName) { _, _ in
+            renamingSessionName = nil
             syncActiveSurface()
         }
         .onChange(of: store.sessions) { _, nextSessions in
@@ -82,6 +104,16 @@ struct WorkspaceView: View {
         .sheet(isPresented: $store.showNewWorkerSheet) {
             NewWorkerSheet(store: store)
         }
+        .sheet(isPresented: $store.showCommandPalette) {
+            CommandPaletteView(
+                store: store,
+                onAddProject: { pickAndAddProject() },
+                onToggleTheme: { themeName = isDark ? "light" : "dark" }
+            )
+        }
+        .sheet(isPresented: $store.showDevToolsSheet) {
+            DevToolsView(store: store)
+        }
     }
 
     private func syncActiveSurface() {
@@ -90,27 +122,100 @@ struct WorkspaceView: View {
         pool.activate(session: active, fontSize: Float(fontSize))
     }
 
+    private func pickAndAddProject() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add Project"
+        panel.message = "Choose a local folder to add to KLI"
+        if panel.runModal() == .OK, let url = panel.url {
+            store.addProject(path: url.path)
+        }
+    }
+
+    private func beginRename(_ sess: KliSession) {
+        renamingSessionName = sess.tmuxName
+        renameDraft = sess.label
+    }
+
+    private func commitRename() {
+        guard let target = renamingSessionName else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingSessionName = nil
+        if !trimmed.isEmpty {
+            store.renameSession(target, label: trimmed)
+        }
+    }
+
     private var sidebar: some View {
         List {
             ForEach(store.projects) { project in
                 let workers = store.visibleWorkers.filter {
                     $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
                 }
+                let isCollapsed = collapsedProjects.contains(project.id)
+                let projectPorts = store.ports(forProject: project)
+
                 Section {
-                    ForEach(workers) { sess in
-                        workerRow(sess, project: project)
+                    if !isCollapsed {
+                        ForEach(workers) { sess in
+                            workerRow(sess, project: project)
+                        }
                     }
                 } header: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Button {
+                            toggleProjectCollapsed(project.id)
+                        } label: {
+                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 12)
+                        }
+                        .buttonStyle(.borderless)
+
                         Text(project.displayName)
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+
+                        if isCollapsed && !workers.isEmpty {
+                            Text("\(workers.count)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        ForEach(projectPorts.prefix(2), id: \.self) { port in
+                            Button(":\(port)") {
+                                if let url = URL(string: "http://localhost:\(port)") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(accentCyan)
+                            .help("Open http://localhost:\(port)")
+                        }
+
                         if let branch = project.branch, !branch.isEmpty {
                             Text(branch)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
+                        }
+                    }
+                    .contextMenu {
+                        Button("New Worker…") { store.showNewWorkerSheet = true }
+                        Button("Open Dev Tools…") { store.showDevToolsSheet = true }
+                        Button("Reveal in Finder") {
+                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
+                        }
+                        Divider()
+                        Button("Remove Project", role: .destructive) {
+                            store.removeProject(id: project.id)
                         }
                     }
                 }
@@ -134,12 +239,37 @@ struct WorkspaceView: View {
         .background(bgSidebar)
         .toolbar {
             ToolbarItem(placement: .automatic) {
-                Button {
-                    store.showNewWorkerSheet = true
+                Menu {
+                    Button("New Worker (⌘N)") { store.showNewWorkerSheet = true }
+                    Button("Add Project Folder…") { pickAndAddProject() }
                 } label: {
                     Image(systemName: "plus")
                 }
-                .help("New Worker (⌘N)")
+                .help("New Worker or Add Project")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.showCommandPalette = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .help("Command Palette (⌘K)")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.showDevToolsSheet = true
+                } label: {
+                    Image(systemName: "wrench.and.screwdriver")
+                }
+                .help("Dev Tools — Servers, Docker, Vercel, GCP (⌘D)")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.suspendIdleSessions()
+                } label: {
+                    Image(systemName: "moon.zzz")
+                }
+                .help("Sleep Idle Workers")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -148,14 +278,6 @@ struct WorkspaceView: View {
                     Image(systemName: isDark ? "sun.max" : "moon")
                 }
                 .help(isDark ? "Switch to Light Mode" : "Switch to Dark Mode")
-            }
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    Task { await store.refresh(reconcile: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .help("Refresh projects & workers")
             }
             ToolbarItem(placement: .automatic) {
                 SettingsLink {
@@ -169,6 +291,7 @@ struct WorkspaceView: View {
     private func workerRow(_ sess: KliSession, project: KliProject?) -> some View {
         let isActive = sess.tmuxName == store.activeSessionName
         let st = store.status(for: sess.tmuxName)
+        let ports = store.ports(for: sess.tmuxName)
         var display = sess.label
         if let project {
             if display.hasPrefix("\(project.name) ") {
@@ -204,6 +327,17 @@ struct WorkspaceView: View {
                 .opacity(sess.isSuspended ? 0.6 : 1)
 
             Spacer(minLength: 4)
+
+            if let firstPort = ports.first {
+                Button(":\(firstPort.port)") {
+                    if let url = URL(string: "http://localhost:\(firstPort.port)") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(accentCyan)
+            }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
@@ -216,7 +350,12 @@ struct WorkspaceView: View {
             store.selectSession(sess.tmuxName)
         }
         .contextMenu {
+            Button("Rename Worker…") {
+                store.selectSession(sess.tmuxName)
+                beginRename(sess)
+            }
             if !sess.isSuspended {
+                Button("Compact (/compact)") { store.compactSession(sess.tmuxName) }
                 Button("Sleep Worker") { store.suspendSession(sess.tmuxName) }
                 Button("Restart Worker") {
                     pool.evict(sess.tmuxName)
@@ -238,9 +377,26 @@ struct WorkspaceView: View {
                     Circle()
                         .fill(statusColor(store.status(for: active.tmuxName)))
                         .frame(width: 8, height: 8)
-                    Text(active.label)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
+
+                    if renamingSessionName == active.tmuxName {
+                        TextField("Worker name", text: $renameDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5))
+                            .frame(maxWidth: 240)
+                            .onSubmit { commitRename() }
+                            .onExitCommand { renamingSessionName = nil }
+                        Button("Save") { commitRename() }
+                            .controlSize(.small)
+                    } else {
+                        Text(active.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
+                            .help("Double-click to rename")
+                            .onTapGesture(count: 2) {
+                                beginRename(active)
+                            }
+                    }
+
                     Text(active.providerTag)
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .padding(.horizontal, 5)
@@ -248,18 +404,31 @@ struct WorkspaceView: View {
                         .background(providerColor(active.providerTag).opacity(0.16))
                         .foregroundStyle(providerColor(active.providerTag))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+
                     Spacer()
+
                     if active.workerKind == "agy" || active.workerKind == "codex" {
                         Button {
-                            codexPctDraft = Double(active.codexCompactPct ?? 80)
+                            let defaultCodex = store.usage?.config?.codexAutocompactThresholdPct ?? 80
+                            codexPctDraft = Double(active.codexCompactPct ?? defaultCodex)
                             showCompactPopover.toggle()
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.down.right.and.arrow.up.left")
                                     .font(.system(size: 10))
                                 if active.workerKind == "codex" {
-                                    Text(active.codexCompactPct.map { "Auto \($0)%" } ?? "Compact")
-                                        .font(.system(size: 10.5, design: .monospaced))
+                                    let defaultEnabled = store.usage?.config?.codexAutocompactEnabled ?? true
+                                    let defaultPct = store.usage?.config?.codexAutocompactThresholdPct ?? 80
+                                    if let custom = active.codexCompactPct {
+                                        Text("Auto \(custom)%")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                    } else if defaultEnabled {
+                                        Text("Auto \(defaultPct)%")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                    } else {
+                                        Text("Compact")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                    }
                                 } else {
                                     let enabled = store.usage?.config?.autocompactEnabled ?? true
                                     let thresh = store.usage?.config?.autocompactThresholdPct ?? 80
@@ -330,7 +499,7 @@ struct WorkspaceView: View {
                     VStack(spacing: 8) {
                         Text("KLI Native (libghostty)")
                             .font(.headline)
-                        Text(store.lastError ?? "Select a worker from the sidebar to attach via Metal.")
+                        Text(store.lastError ?? "Select a worker from the sidebar or press ⌘N to start one.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -357,22 +526,37 @@ struct WorkspaceView: View {
             Divider()
 
             if session.workerKind == "codex" {
+                let defaultEnabled = store.usage?.config?.codexAutocompactEnabled ?? true
+                let defaultPct = store.usage?.config?.codexAutocompactThresholdPct ?? 80
+                Text(
+                    session.codexCompactPct != nil
+                        ? "Worker override: \(session.codexCompactPct!)% (global default: \(defaultEnabled ? "\(defaultPct)%" : "off"))"
+                        : "Using global Codex default: \(defaultEnabled ? "\(defaultPct)%" : "off")"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
                 HStack {
-                    Text("Threshold (next launch)")
+                    Text("Per-worker threshold")
                         .font(.caption)
                     Spacer()
                     Text("\(Int(codexPctDraft))%")
                         .font(.system(size: 11, design: .monospaced))
                 }
-                Slider(value: $codexPctDraft, in: 10 ... 99, step: 5)
+                Slider(value: $codexPctDraft, in: 10 ... 95, step: 5)
                 HStack {
-                    Button("Reset Default") {
+                    Button("Use Global Default") {
                         store.setCodexCompaction(session.tmuxName, pct: nil)
                         showCompactPopover = false
                     }
                     .controlSize(.small)
                     Spacer()
-                    Button("Save") {
+                    Button("Set Global \(Int(codexPctDraft))%") {
+                        store.updateUsageConfig(codexEnabled: true, codexThresholdPct: Int(codexPctDraft))
+                        showCompactPopover = false
+                    }
+                    .controlSize(.small)
+                    Button("Override") {
                         store.setCodexCompaction(session.tmuxName, pct: Int(codexPctDraft))
                         showCompactPopover = false
                     }
@@ -402,7 +586,7 @@ struct WorkspaceView: View {
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 310)
     }
 
     private var authSheet: some View {

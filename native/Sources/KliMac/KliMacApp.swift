@@ -14,7 +14,15 @@ struct KliMacApp: App {
             ?? ProcessInfo.processInfo.environment["KLI_AUTH_TOKEN"]
         let kliStore = KliStore(config: KliServerConfig(baseURL: savedURL, authToken: savedToken))
         _store = State(initialValue: kliStore)
+
         KliTerminalTheme.applyFromDefaults()
+        GlobalHotkeyManager.shared.applyFromDefaults()
+        KliNotificationManager.shared.configure { tmuxName in
+            kliStore.selectSession(tmuxName)
+        }
+        kliStore.onNotificationEvent = { ev in
+            KliNotificationManager.shared.handleEvent(ev)
+        }
         kliStore.start()
         NSApplication.shared.setActivationPolicy(.regular)
     }
@@ -30,6 +38,16 @@ struct KliMacApp: App {
                     store.showNewWorkerSheet = true
                 }
                 .keyboardShortcut("n", modifiers: [.command])
+
+                Button("Command Palette") {
+                    store.showCommandPalette = true
+                }
+                .keyboardShortcut("k", modifiers: [.command])
+
+                Button("Dev Tools") {
+                    store.showDevToolsSheet = true
+                }
+                .keyboardShortcut("d", modifiers: [.command])
             }
             CommandMenu("Workers") {
                 Button("Previous Worker") {
@@ -49,10 +67,21 @@ struct KliMacApp: App {
                 }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
 
+                Button("Sleep All Idle Workers") {
+                    store.suspendIdleSessions()
+                }
+
                 Divider()
 
+                Button("Open Web UI in Browser") {
+                    NSWorkspace.shared.open(store.serverURL)
+                }
+
                 Button("Refresh") {
-                    Task { await store.refresh(reconcile: true) }
+                    Task {
+                        await store.refresh(reconcile: true)
+                        await store.refreshPorts()
+                    }
                 }
                 .keyboardShortcut("r", modifiers: [.command])
             }
@@ -79,9 +108,20 @@ struct KliMacApp: App {
                 store.showNewWorkerSheet = true
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
-            Button("Refresh") {
-                Task { await store.refresh(reconcile: true) }
+            Button("Dev Tools…") {
+                store.showDevToolsSheet = true
+                NSApplication.shared.activate(ignoringOtherApps: true)
             }
+            Button("Sleep Idle Workers") {
+                store.suspendIdleSessions()
+            }
+            Button("Refresh") {
+                Task {
+                    await store.refresh(reconcile: true)
+                    await store.refreshPorts()
+                }
+            }
+            Divider()
             Button("Quit KLI") {
                 NSApplication.shared.terminate(nil)
             }

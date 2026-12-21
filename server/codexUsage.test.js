@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { parseCodexUsage, parseCodexThreadIdFromPath, findCodexThreadId } from './codexUsage.js';
-import { computeCodexCompactTokenLimit } from './tmuxManager.js';
+import {
+  computeCodexCompactTokenLimit,
+  resolveEffectiveCodexCompactLimit,
+  setCodexCompactDefaultProvider,
+} from './tmuxManager.js';
 
 test('reads latest Codex context and quota values, ignoring partial output', () => {
   const event = {
@@ -33,6 +37,23 @@ test('computes Codex compaction token limit from percentage and context window',
   assert.equal(computeCodexCompactTokenLimit(80, 200000), 160000);
   assert.equal(computeCodexCompactTokenLimit(75, 258400), 193800);
   assert.equal(computeCodexCompactTokenLimit(80, null), 160000);
+});
+
+test('resolveEffectiveCodexCompactLimit respects explicit override and global default', () => {
+  setCodexCompactDefaultProvider(() => ({
+    codexAutocompactEnabled: true,
+    codexAutocompactThresholdPct: 75,
+  }));
+  assert.equal(resolveEffectiveCodexCompactLimit(null, 200000), 150000);
+  assert.equal(resolveEffectiveCodexCompactLimit(120000, 200000), 120000);
+
+  setCodexCompactDefaultProvider(() => ({
+    codexAutocompactEnabled: false,
+    codexAutocompactThresholdPct: 75,
+  }));
+  assert.equal(resolveEffectiveCodexCompactLimit(null, 200000), null);
+  assert.equal(resolveEffectiveCodexCompactLimit(120000, 200000), 120000);
+  setCodexCompactDefaultProvider(null);
 });
 
 test('extracts Codex thread UUID from rollout jsonl path', () => {

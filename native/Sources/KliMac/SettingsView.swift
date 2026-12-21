@@ -11,11 +11,15 @@ struct SettingsView: View {
     @AppStorage("kli-term-padding-y") private var paddingY: Double = 10
     @AppStorage("kli-term-cursor-style") private var cursorStyle: String = "bar"
     @AppStorage("kli-term-cursor-blink") private var cursorBlink: Bool = true
+    @AppStorage("kli-global-hotkey") private var globalHotkey: String = GlobalHotkeyPreset.cmdShiftK.rawValue
+    @AppStorage("kli-notifications-enabled") private var notificationsEnabled: Bool = true
 
     @State private var serverURL: String = UserDefaults.standard.string(forKey: "kli-server-url") ?? "http://127.0.0.1:3001"
     @State private var authToken: String = UserDefaults.standard.string(forKey: "kli-auth-token") ?? ""
     @State private var autocompactEnabled: Bool = true
     @State private var autocompactThreshold: Double = 80
+    @State private var codexAutocompactEnabled: Bool = true
+    @State private var codexAutocompactThreshold: Double = 80
     @State private var fonts: [String] = []
     @State private var savedBanner: String?
 
@@ -31,13 +35,18 @@ struct SettingsView: View {
                     Label("Auto-Compact", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
 
+            shortcutsTab
+                .tabItem {
+                    Label("General", systemImage: "command")
+                }
+
             serverTab
                 .tabItem {
                     Label("Server", systemImage: "server.rack")
                 }
         }
         .padding(16)
-        .frame(width: 480, height: 360)
+        .frame(width: 500, height: 390)
         .preferredColorScheme(themeName != "light" ? .dark : .light)
         .onAppear {
             fonts = KliTerminalTheme.availableMonospaceFontFamilies()
@@ -47,6 +56,8 @@ struct SettingsView: View {
             if let cfg = store.usage?.config {
                 autocompactEnabled = cfg.autocompactEnabled
                 autocompactThreshold = Double(cfg.autocompactThresholdPct)
+                codexAutocompactEnabled = cfg.codexAutocompactEnabled ?? true
+                codexAutocompactThreshold = Double(cfg.codexAutocompactThresholdPct ?? 80)
             }
         }
     }
@@ -144,16 +155,55 @@ struct SettingsView: View {
                         .frame(width: 38, alignment: .trailing)
                 }
                 .disabled(!autocompactEnabled)
+            }
 
-                Text("KLI monitors agy transcripts server-side and automatically sends /compact once context hits the threshold while idle.")
+            Section("Codex Workers (Global Default)") {
+                Toggle("Set default model_auto_compact_token_limit", isOn: $codexAutocompactEnabled)
+                    .onChange(of: codexAutocompactEnabled) { _, next in
+                        store.updateUsageConfig(codexEnabled: next)
+                    }
+
+                HStack {
+                    Text("Default Threshold")
+                    Slider(value: $codexAutocompactThreshold, in: 10 ... 95, step: 5) { editing in
+                        if !editing {
+                            store.updateUsageConfig(codexThresholdPct: Int(codexAutocompactThreshold))
+                        }
+                    }
+                    Text("\(Int(codexAutocompactThreshold))%")
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(width: 38, alignment: .trailing)
+                }
+                .disabled(!codexAutocompactEnabled)
+
+                Text("Applied automatically when launching, waking, or restarting Codex workers unless overridden per worker in the Compact menu.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+    }
+
+    private var shortcutsTab: some View {
+        Form {
+            Section("Global Summon Shortcut") {
+                Picker("Show / Hide KLI", selection: $globalHotkey) {
+                    ForEach(GlobalHotkeyPreset.allCases) { preset in
+                        Text(preset.label).tag(preset.rawValue)
+                    }
+                }
+                .onChange(of: globalHotkey) { _, _ in
+                    GlobalHotkeyManager.shared.applyFromDefaults()
+                }
+
+                Text("Brings KliMac to the front from any app using macOS Carbon hotkeys (no Accessibility permissions required).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Codex Workers") {
-                Text("Codex enforces auto-compact natively via model_auto_compact_token_limit. Adjust per-worker thresholds from the Compact button in the worker header.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section("Notifications") {
+                Toggle("Alert on worker input, CI events, dev errors & auto-compact", isOn: $notificationsEnabled)
             }
         }
         .formStyle(.grouped)

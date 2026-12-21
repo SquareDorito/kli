@@ -83,11 +83,21 @@ public struct KliUsageConfig: Codable, Sendable, Equatable {
     public var autocompactEnabled: Bool
     public var autocompactThresholdPct: Int
     public var autocompactCooldownSec: Int?
+    public var codexAutocompactEnabled: Bool?
+    public var codexAutocompactThresholdPct: Int?
 
-    public init(autocompactEnabled: Bool = true, autocompactThresholdPct: Int = 80, autocompactCooldownSec: Int? = 120) {
+    public init(
+        autocompactEnabled: Bool = true,
+        autocompactThresholdPct: Int = 80,
+        autocompactCooldownSec: Int? = 120,
+        codexAutocompactEnabled: Bool? = true,
+        codexAutocompactThresholdPct: Int? = 80
+    ) {
         self.autocompactEnabled = autocompactEnabled
         self.autocompactThresholdPct = autocompactThresholdPct
         self.autocompactCooldownSec = autocompactCooldownSec
+        self.codexAutocompactEnabled = codexAutocompactEnabled
+        self.codexAutocompactThresholdPct = codexAutocompactThresholdPct
     }
 }
 
@@ -112,6 +122,12 @@ public struct KliEventEnvelope: Codable, Sendable {
     public let label: String?
     public let snippet: String?
     public let kind: String?
+    public let projectName: String?
+    public let title: String?
+    public let message: String?
+    public let summary: String?
+    public let contextPct: Double?
+    public let thresholdPct: Int?
 }
 
 public struct KliCreateSessionRequest: Codable, Sendable {
@@ -159,4 +175,143 @@ public struct KliCreateSessionRequest: Codable, Sendable {
 
 public struct KliCreateSessionResponse: Codable, Sendable {
     public let session: KliSession
+}
+
+// MARK: - Ports & Dev Servers
+
+public struct KliPortEntry: Codable, Sendable, Equatable, Hashable {
+    public let port: Int
+    public let command: String?
+}
+
+public struct KliPortsResponse: Codable, Sendable {
+    public let ports: [String: [KliPortEntry]]
+}
+
+public struct KliRunningLocalServer: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { "\(pid ?? 0)-\(port ?? 0)" }
+    public let pid: Int?
+    public let port: Int?
+    public let command: String?
+    public let cmdline: String?
+    public let cwd: String?
+    public let tmuxName: String?
+}
+
+public struct KliProjectDevServer: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { projectId }
+    public let projectId: String
+    public let projectName: String
+    public let projectPath: String
+    public let framework: String?
+    public let defaultCommand: String?
+    public let preferredPort: Int?
+    public let savedCommand: String?
+    public let runningServers: [KliRunningLocalServer]
+}
+
+public struct KliDevServersResponse: Codable, Sendable, Equatable {
+    public let projects: [KliProjectDevServer]
+    public let unassignedServers: [KliRunningLocalServer]
+}
+
+// MARK: - Docker
+
+public struct KliDockerContainer: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let image: String
+    public let state: String
+    public let status: String
+    public let ports: String
+    public let running: Bool
+}
+
+public struct KliDockerStatus: Codable, Sendable, Equatable {
+    public let installed: Bool
+    public let running: Bool
+    public let desktopApp: String?
+    public let containers: [KliDockerContainer]
+    public let error: String?
+}
+
+// MARK: - GCP
+
+public struct KliGcpProject: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { projectId }
+    public let projectId: String
+    public let name: String?
+    public let lifecycleState: String?
+    public let billingEnabled: Bool?
+    public let billingAccountName: String?
+    public let freeTierEligible: Bool?
+    public let billingCheckError: String?
+}
+
+public struct KliGcpProjectsResponse: Codable, Sendable, Equatable {
+    public let activeAccount: String?
+    public let count: Int?
+    public let unbilledCount: Int?
+    public let projects: [KliGcpProject]
+}
+
+// MARK: - Vercel
+
+public struct KliVercelLinkedMeta: Codable, Sendable, Equatable {
+    public let projectId: String?
+    public let orgId: String?
+    public let projectName: String?
+}
+
+public struct KliVercelDeployment: Codable, Identifiable, Sendable, Equatable {
+    public var id: String { uid ?? url ?? UUID().uuidString }
+    public let uid: String?
+    public let url: String?
+    public let name: String?
+    public let state: String?
+    public let target: String?
+    public let gitBranch: String?
+    public let gitCommitSha: String?
+    public let gitCommitMessage: String?
+
+    enum CodingKeys: String, CodingKey {
+        case uid = "id"
+        case url, name, state, target, gitBranch, gitCommitSha, gitCommitMessage
+    }
+}
+
+public struct KliVercelStatus: Codable, Sendable, Equatable {
+    public let contextName: String?
+    public let project: String?
+    public let linkedProject: KliVercelLinkedMeta?
+    public let envCount: Int?
+    public let envVarNames: [String]?
+    public let deployments: [KliVercelDeployment]?
+    public let deploymentsError: String?
+}
+
+// MARK: - Tone
+
+public struct KliToneArchetype: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let tagline: String?
+    public let defaultColorMode: String?
+    public let custom: Bool?
+}
+
+public struct KliToneProjectStatus: Codable, Sendable, Equatable {
+    public let projectName: String?
+    public let projectPath: String?
+    public let hasDesignMd: Bool
+    public let hasTokensCss: Bool
+    public let hasToneJson: Bool
+}
+
+public struct KliToneStatus: Codable, Sendable, Equatable {
+    public let ok: Bool?
+    public let project: KliToneProjectStatus?
+    public let hasGlobalDefault: Bool?
+    public let archetypes: [KliToneArchetype]?
+    public let pickerUrl: String?
 }

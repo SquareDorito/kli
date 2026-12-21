@@ -7,17 +7,24 @@ public final class KliStore {
     public private(set) var projects: [KliProject] = []
     public private(set) var sessions: [KliSession] = []
     public private(set) var usage: KliUsageSnapshot?
+    public private(set) var portsBySession: [String: [KliPortEntry]] = [:]
+    public private(set) var serverURL: URL
     public var activeSessionName: String?
     public var showNewWorkerSheet: Bool = false
+    public var showCommandPalette: Bool = false
+    public var showDevToolsSheet: Bool = false
     public var lastError: String?
     public var needsAuth: Bool = false
 
-    private let api: KliAPIClient
+    public var onNotificationEvent: ((KliEventEnvelope) -> Void)?
+
+    public let api: KliAPIClient
     private var eventTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private let decoder = JSONDecoder()
 
     public init(config: KliServerConfig = .init()) {
+        self.serverURL = config.baseURL
         self.api = KliAPIClient(config: config)
     }
 
@@ -30,8 +37,38 @@ public final class KliStore {
         return sessions.first { $0.tmuxName == activeSessionName }
     }
 
+    public var activeProject: KliProject? {
+        guard let active = activeSession else { return projects.first }
+        if let pid = active.projectId, let match = projects.first(where: { $0.id == pid }) {
+            return match
+        }
+        if let ppath = active.projectPath, let match = projects.first(where: { $0.path == ppath }) {
+            return match
+        }
+        return projects.first
+    }
+
     public func status(for tmuxName: String) -> String {
         usage?.sessions?[tmuxName]?.status ?? "grey"
+    }
+
+    public func ports(for tmuxName: String) -> [KliPortEntry] {
+        portsBySession[tmuxName] ?? []
+    }
+
+    public func ports(forProject project: KliProject) -> [Int] {
+        let matchingSessions = sessions.filter {
+            $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
+        }
+        var unique: [Int] = []
+        for s in matchingSessions {
+            for entry in portsBySession[s.tmuxName] ?? [] {
+                if !unique.contains(entry.port) {
+                    unique.append(entry.port)
+                }
+            }
+        }
+        return unique.sorted()
     }
 
     public var aggregateStatus: String {
@@ -44,6 +81,7 @@ public final class KliStore {
     }
 
     public func configure(baseURL: URL, authToken: String?) {
+        serverURL = baseURL
         let next = KliServerConfig(baseURL: baseURL, authToken: authToken)
         Task {
             await api.updateConfig(next)
@@ -55,14 +93,20 @@ public final class KliStore {
     public func start() {
         Task {
             await refresh(reconcile: true)
+            await refreshPorts()
         }
         startEventStream()
         pollTask?.cancel()
         pollTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(12))
                 guard !Task.isCancelled else { break }
+                tick += 1
                 await self?.refresh(reconcile: false)
+                if tick % 2 == 0 {
+                    await self?.refreshPorts()
+                }
             }
         }
     }
@@ -97,6 +141,12 @@ public final class KliStore {
         }
     }
 
+    public func refreshPorts() async {
+        if let fetched = try? await api.fetchPorts() {
+            portsBySession = fetched
+        }
+    }
+
     public func selectSession(_ tmuxName: String) {
         if let target = sessions.first(where: { $0.tmuxName == tmuxName }), target.isSuspended {
             Task {
@@ -124,9 +174,51 @@ public final class KliStore {
         selectSession(workers[next].tmuxName)
     }
 
+    public func addProject(path: String, name: String? = nil) {
+        Task {
+            do {
+                try await api.addProject(path: path, name: name)
+                await refresh(reconcile: true)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func removeProject(id: String) {
+        Task {
+            do {
+                try await api.removeProject(id: id)
+                await refresh(reconcile: false)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func renameSession(_ tmuxName: String, label: String) {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                try await api.renameSession(tmuxName, label: trimmed)
+                await refresh(reconcile: false)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     public func suspendSession(_ tmuxName: String) {
         Task {
             try? await api.suspendSession(tmuxName)
+            await refresh(reconcile: false)
+        }
+    }
+
+    public func suspendIdleSessions() {
+        Task {
+            try? await api.suspendIdleSessions()
             await refresh(reconcile: false)
         }
     }
@@ -170,9 +262,19 @@ public final class KliStore {
         }
     }
 
-    public func updateUsageConfig(enabled: Bool? = nil, thresholdPct: Int? = nil) {
+    public func updateUsageConfig(
+        enabled: Bool? = nil,
+        thresholdPct: Int? = nil,
+        codexEnabled: Bool? = nil,
+        codexThresholdPct: Int? = nil
+    ) {
         Task {
-            if let snap = try? await api.updateUsageConfig(enabled: enabled, thresholdPct: thresholdPct) {
+            if let snap = try? await api.updateUsageConfig(
+                enabled: enabled,
+                thresholdPct: thresholdPct,
+                codexEnabled: codexEnabled,
+                codexThresholdPct: codexThresholdPct
+            ) {
                 usage = snap
             }
         }
@@ -247,6 +349,8 @@ public final class KliStore {
             }
         case "sessions-restored", "sessions-restarted":
             Task { await refresh(reconcile: false) }
+        case "session-attention", "github-ci-event", "dev-server-error", "autocompact-fired":
+            onNotificationEvent?(ev)
         default:
             break
         }

@@ -108,6 +108,8 @@ const DEFAULT_CONFIG = {
   autocompactEnabled: true,
   autocompactThresholdPct: 80,
   autocompactCooldownSec: 120,
+  codexAutocompactEnabled: true,
+  codexAutocompactThresholdPct: 80,
 };
 
 // Internal fallback baselines used only until real /usage or status output is parsed
@@ -352,6 +354,15 @@ class UsageTracker extends EventEmitter {
       next.autocompactThresholdPct = Math.min(
         95,
         Math.max(20, Math.round(patch.autocompactThresholdPct))
+      );
+    }
+    if (typeof patch.codexAutocompactEnabled === 'boolean') {
+      next.codexAutocompactEnabled = patch.codexAutocompactEnabled;
+    }
+    if (typeof patch.codexAutocompactThresholdPct === 'number') {
+      next.codexAutocompactThresholdPct = Math.min(
+        99,
+        Math.max(10, Math.round(patch.codexAutocompactThresholdPct))
       );
     }
     this.state.config = next;

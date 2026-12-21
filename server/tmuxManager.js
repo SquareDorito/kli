@@ -470,6 +470,9 @@ export async function createTmuxSession({
   const suffix = crypto.randomBytes(2).toString('hex');
   const tmuxName = `${SESSION_PREFIX}${baseSlug}_${suffix}`;
 
+  const effectiveCodexLimit =
+    kind === 'codex' ? resolveEffectiveCodexCompactLimit(null) : null;
+
   const { launchScript, tmuxCommand } = await buildLaunchSpec({
     sessionName: tmuxName,
     kind,
@@ -478,6 +481,7 @@ export async function createTmuxSession({
     effort,
     sandbox,
     continueLast,
+    codexCompactTokenLimit: effectiveCodexLimit,
     initialPrompt,
     customCommand,
   });
@@ -527,6 +531,23 @@ export async function createTmuxSession({
   updateSessionMeta(tmuxName, meta);
   invalidateSessionListCache();
   return meta;
+}
+
+let codexCompactDefaultProvider = null;
+
+export function setCodexCompactDefaultProvider(fn) {
+  codexCompactDefaultProvider = typeof fn === 'function' ? fn : null;
+}
+
+export function resolveEffectiveCodexCompactLimit(explicitTokenLimit = null, contextWindowTokens = 200000) {
+  if (explicitTokenLimit !== null && explicitTokenLimit !== undefined) {
+    return explicitTokenLimit;
+  }
+  const cfg = codexCompactDefaultProvider ? codexCompactDefaultProvider() : null;
+  if (!cfg || cfg.codexAutocompactEnabled === false) return null;
+  const pct = Number(cfg.codexAutocompactThresholdPct);
+  if (!Number.isFinite(pct) || pct < 10 || pct > 99) return null;
+  return computeCodexCompactTokenLimit(pct, contextWindowTokens);
 }
 
 export function computeCodexCompactTokenLimit(pct, contextWindowTokens = 200000) {
@@ -680,7 +701,10 @@ export async function wakeTmuxSession(tmuxName) {
     sandbox: Boolean(meta.sandbox),
     continueLast: isAgent,
     resumeConversationId: kind === 'agy' ? meta.agyConversationId || '' : '',
-    codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
+    codexCompactTokenLimit:
+      kind === 'codex'
+        ? resolveEffectiveCodexCompactLimit(meta.codexCompactTokenLimit ?? null)
+        : null,
     customCommand: meta.customCommand || '',
   });
 
@@ -826,7 +850,10 @@ export async function restartTmuxSession(tmuxName) {
     sandbox: Boolean(meta.sandbox),
     continueLast: isAgent,
     resumeConversationId,
-    codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
+    codexCompactTokenLimit:
+      kind === 'codex'
+        ? resolveEffectiveCodexCompactLimit(meta.codexCompactTokenLimit ?? null)
+        : null,
     customCommand: meta.customCommand || '',
   });
 
@@ -1009,7 +1036,10 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
           sandbox: Boolean(meta.sandbox),
           continueLast: isAgent ? Boolean(continueLast) : false,
           resumeConversationId: kind === 'agy' && continueLast ? meta.agyConversationId || '' : '',
-          codexCompactTokenLimit: meta.codexCompactTokenLimit ?? null,
+          codexCompactTokenLimit:
+            kind === 'codex'
+              ? resolveEffectiveCodexCompactLimit(meta.codexCompactTokenLimit ?? null)
+              : null,
           customCommand: meta.customCommand || '',
         });
 

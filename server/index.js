@@ -29,6 +29,7 @@ import {
   createTmuxSession,
   renameTmuxSession,
   setCodexCompactTokenLimit,
+  setCodexCompactDefaultProvider,
   killTmuxSession,
   killProjectSessions,
   restartTmuxSession,
@@ -85,6 +86,23 @@ import { autoNameWorkers } from './workerAutoNamer.js';
 import { devLogMonitor } from './devLogMonitor.js';
 import { agyUpdater } from './agyUpdater.js';
 import { githubMonitor } from './githubMonitor.js';
+import {
+  getDockerStatus,
+  runDockerContainerAction,
+  startDockerDaemon,
+} from './docker.js';
+import {
+  listGcpProjects,
+  provisionFreeGeminiKey,
+} from './provisioning/gcp.js';
+import {
+  getVercelStatus,
+  redeployLatestVercel,
+  provisionGeminiToVercel,
+} from './provisioning/vercel.js';
+import { getToneStatus, applyToneDesign } from './tone.js';
+
+setCodexCompactDefaultProvider(() => usageTracker.getConfig());
 
 const PORT = Number(process.env.PORT || 3001);
 if (!process.env.LANG) process.env.LANG = 'en_US.UTF-8';
@@ -1043,6 +1061,131 @@ app.post('/api/usage/refresh', async (_req, res) => {
     return res.status(500).json(result);
   }
   res.json(result);
+});
+
+// ---------- Dev Tools (Docker, GCP, Vercel, Tone) ----------
+app.get('/api/tools/docker', async (_req, res) => {
+  try {
+    const status = await getDockerStatus();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/docker/start-daemon', async (_req, res) => {
+  try {
+    const result = await startDockerDaemon();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/docker/containers/:id/:action', async (req, res) => {
+  try {
+    const result = await runDockerContainerAction(req.params.id, req.params.action);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/tools/gcp/projects', async (req, res) => {
+  try {
+    const limit = req.query.limit ? Number(req.query.limit) : 25;
+    const result = await listGcpProjects({ limit });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/gcp/provision-gemini', async (req, res) => {
+  try {
+    const { projectId, displayName, createIfMissing, writeEnvPath } = req.body || {};
+    const result = await provisionFreeGeminiKey({
+      projectId,
+      displayName,
+      createIfMissing: Boolean(createIfMissing),
+      writeEnvPath: writeEnvPath || null,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/tools/vercel/status', async (req, res) => {
+  try {
+    const projectPath = req.query.projectPath ? String(req.query.projectPath) : null;
+    const project = req.query.project ? String(req.query.project) : null;
+    const result = await getVercelStatus({ project, projectPath });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/vercel/redeploy', async (req, res) => {
+  try {
+    const { project, projectPath } = req.body || {};
+    const result = await redeployLatestVercel({ project: project || null, projectPath: projectPath || null });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/vercel/provision-gemini', async (req, res) => {
+  try {
+    const {
+      gcpProjectId,
+      vercelProject,
+      projectPath,
+      environments,
+      redeploy,
+      createIfMissing,
+    } = req.body || {};
+    const result = await provisionGeminiToVercel({
+      gcpProjectId,
+      vercelProject: vercelProject || null,
+      projectPath: projectPath || null,
+      environments: environments || ['production', 'preview'],
+      redeploy: redeploy !== false,
+      createIfMissing: Boolean(createIfMissing),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/tools/tone/status', async (req, res) => {
+  try {
+    const projectPath = req.query.projectPath ? String(req.query.projectPath) : null;
+    if (!projectPath) return res.status(400).json({ error: 'projectPath is required' });
+    const result = await getToneStatus({ projectPath, ensureServer: false });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/tools/tone/apply', async (req, res) => {
+  try {
+    const { projectPath, archetype, colorMode, useGlobalDefault } = req.body || {};
+    if (!projectPath) return res.status(400).json({ error: 'projectPath is required' });
+    const result = await applyToneDesign({
+      projectPath,
+      archetype: archetype || null,
+      colorMode: colorMode || null,
+      useGlobalDefault: Boolean(useGlobalDefault),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Serve production build if present
