@@ -155,6 +155,8 @@ enum KliTerminalTheme {
             builder.withCustom("keybind", "super+n=unbind")
             builder.withCustom("keybind", "super+d=unbind")
             builder.withCustom("keybind", "super+g=unbind")
+            builder.withCustom("keybind", "super+e=unbind")
+            builder.withCustom("keybind", "super+t=unbind")
             builder.withCustom("keybind", "super+up=unbind")
             builder.withCustom("keybind", "super+down=unbind")
             builder.withCustom("keybind", "super+shift+up=unbind")

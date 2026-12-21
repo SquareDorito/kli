@@ -740,11 +740,19 @@ class UsageTracker extends EventEmitter {
     if (status === 'blue' && sess.status === 'red' && Date.now() - (sess.lastRedAt || 0) < 5000) {
       return this.getSnapshot(tmuxName);
     }
+    const prevStatus = sess.status;
     sess.status = status;
     sess.lastRedAt = status === 'red' ? Date.now() : 0;
     this._scheduleSave();
     const snap = this.getSnapshot(tmuxName);
     this.emit('update', snap);
+    if (status === 'red' && prevStatus !== 'red' && source === 'reconcile') {
+      this.emit('session-attention', {
+        tmuxName,
+        kind: 'approval',
+        snippet: 'Worker requires approval or input',
+      });
+    }
     return snap;
   }
 

@@ -2,6 +2,7 @@ import AppKit
 import GhosttyTerminal
 import KliCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @Bindable var store: KliStore
@@ -30,6 +31,9 @@ struct WorkspaceView: View {
     @State private var aliasDraft: String = ""
     @State private var restartingLocalServer: Bool = false
     @State private var dragTargetProjectId: String?
+    @State private var promptDraft: String = ""
+    @State private var isTerminalDropTargeted: Bool = false
+    @State private var mediaToast: String?
 
     private var isDark: Bool { themeName != "light" }
 
@@ -127,6 +131,12 @@ struct WorkspaceView: View {
         .onChange(of: store.showNewWorkerSheet) { wasOpen, isOpen in
             if wasOpen && !isOpen { refocusTerminalSoon() }
         }
+        .onChange(of: store.showPromptComposer) { wasOpen, isOpen in
+            if wasOpen && !isOpen { refocusTerminalSoon() }
+        }
+        .onChange(of: store.showTasksDrawer) { wasOpen, isOpen in
+            if wasOpen && !isOpen { refocusTerminalSoon() }
+        }
         .sheet(isPresented: $store.needsAuth) {
             authSheet
                 .kliAppTypography()
@@ -151,6 +161,27 @@ struct WorkspaceView: View {
             GitInspectorView(store: store)
                 .kliAppTypography()
         }
+        .sheet(isPresented: $store.showPromptComposer) {
+            PromptComposerView(
+                store: store,
+                draft: $promptDraft,
+                onSendToActiveSurface: { text, submit in
+                    guard let active = store.activeSessionName else { return false }
+                    guard pool.paste(text: text, to: active) else { return false }
+                    if submit {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            pool.sendEnter(to: active)
+                        }
+                    }
+                    return true
+                }
+            )
+            .kliAppTypography()
+        }
+        .sheet(isPresented: $store.showTasksDrawer) {
+            TasksMessagesView(store: store)
+                .kliAppTypography()
+        }
         .sheet(item: $editingAliasProject) { proj in
             projectAliasSheet(for: proj)
                 .kliAppTypography()
@@ -163,41 +194,106 @@ struct WorkspaceView: View {
         }
     }
 
+    private func showMediaToast(_ message: String) {
+        mediaToast = message
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            if mediaToast == message {
+                mediaToast = nil
+            }
+        }
+    }
+
+    private func pasteIntoActiveTerminal(_ text: String, toast: String? = nil) {
+        guard let active = store.activeSessionName else { return }
+        if !pool.paste(text: text, to: active) {
+            Task { try? await store.api.sendKeys(active, keys: text, enter: false, preferAgy: true) }
+        }
+        if let toast {
+            showMediaToast(toast)
+        }
+    }
+
     private func installShortcutMonitor() {
         guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [store] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [store, pool] event in
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
             let key = event.charactersIgnoringModifiers?.lowercased()
+
+            // Global KliMac modal toggles (work even when cursor is inside Ghostty terminal)
             if mods == [.command, .shift], key == "p" {
-                MainActor.assumeIsolated {
-                    store.showCommandPalette.toggle()
-                }
+                MainActor.assumeIsolated { store.showCommandPalette.toggle() }
                 return nil
             }
             if mods == [.command], key == "g" {
-                MainActor.assumeIsolated {
-                    store.showGitInspector.toggle()
-                }
+                MainActor.assumeIsolated { store.showGitInspector.toggle() }
                 return nil
             }
-            // Arrow key navigation (126 = Up, 125 = Down) — works even while terminal has focus
-            if event.keyCode == 126 || event.keyCode == 125 {
-                let delta = event.keyCode == 126 ? -1 : 1
-                let hasModalOpen = MainActor.assumeIsolated {
-                    store.showCommandPalette || store.showNewWorkerSheet
-                        || store.showDevToolsSheet || store.showGitInspector || store.needsAuth
+            if mods == [.command], key == "d" {
+                MainActor.assumeIsolated { store.showDevToolsSheet.toggle() }
+                return nil
+            }
+            if mods == [.command], key == "e" {
+                MainActor.assumeIsolated { store.showPromptComposer.toggle() }
+                return nil
+            }
+            if mods == [.command], key == "t" {
+                MainActor.assumeIsolated { store.showTasksDrawer.toggle() }
+                return nil
+            }
+
+            let hasModalOrTextField = MainActor.assumeIsolated {
+                store.showCommandPalette || store.showNewWorkerSheet
+                    || store.showDevToolsSheet || store.showGitInspector
+                    || store.showPromptComposer || store.showTasksDrawer
+                    || store.needsAuth
+                    || (NSApp.keyWindow?.firstResponder is NSTextView)
+            }
+
+            if !hasModalOrTextField {
+                if mods == [.command], key == "n" {
+                    MainActor.assumeIsolated { store.openNewWorker(projectId: nil) }
+                    return nil
                 }
-                if !hasModalOpen {
-                    if mods == [.command, .shift] {
-                        MainActor.assumeIsolated {
-                            store.stepProject(delta: delta)
+
+                // Shift+Enter (36 = Return, 76 = Keypad Enter) -> send ESC+CR (\x1b\r) for newline in agy & codex
+                if (event.keyCode == 36 || event.keyCode == 76), mods == [.shift] {
+                    let handled = MainActor.assumeIsolated { () -> Bool in
+                        guard let active = store.activeSessionName else { return false }
+                        return pool.sendShiftEnter(to: active)
+                    }
+                    if handled { return nil }
+                }
+
+                // Cmd+V with screenshot/image or Finder files on clipboard -> save & inject path into terminal
+                if mods == [.command], key == "v" {
+                    let pastedMedia = MainActor.assumeIsolated { () -> Bool in
+                        guard let active = store.activeSessionName,
+                              let media = KliMediaPaste.pasteableMediaFromClipboard()
+                        else { return false }
+                        if !pool.paste(text: media.text, to: active) {
+                            Task { try? await store.api.sendKeys(active, keys: media.text, enter: false, preferAgy: true) }
                         }
+                        showMediaToast(media.summary)
+                        return true
+                    }
+                    if pastedMedia { return nil }
+                }
+
+                // Typing into a completed (blue) worker acknowledges it immediately
+                if mods.isDisjoint(with: [.command, .control, .option]) {
+                    MainActor.assumeIsolated { store.acknowledgeActiveIfBlue() }
+                }
+
+                // Arrow key navigation (126 = Up, 125 = Down) — works even while terminal has focus
+                if event.keyCode == 126 || event.keyCode == 125 {
+                    let delta = event.keyCode == 126 ? -1 : 1
+                    if mods == [.command, .shift] {
+                        MainActor.assumeIsolated { store.stepProject(delta: delta) }
                         return nil
                     }
                     if mods == [.command] {
-                        MainActor.assumeIsolated {
-                            store.stepWorkerInProject(delta: delta)
-                        }
+                        MainActor.assumeIsolated { store.stepWorkerInProject(delta: delta) }
                         return nil
                     }
                 }
@@ -436,6 +532,22 @@ struct WorkspaceView: View {
             }
             ToolbarItem(placement: .automatic) {
                 Button {
+                    store.showPromptComposer = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .help("Floating Prompt Composer (⌘E)")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    store.showTasksDrawer = true
+                } label: {
+                    Image(systemName: "checklist")
+                }
+                .help("Tasks & Worker Messages (⌘T)")
+            }
+            ToolbarItem(placement: .automatic) {
+                Button {
                     store.showGitInspector = true
                 } label: {
                     Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
@@ -446,9 +558,17 @@ struct WorkspaceView: View {
                 Button {
                     store.showDevToolsSheet = true
                 } label: {
-                    Image(systemName: "wrench.and.screwdriver")
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "wrench.and.screwdriver")
+                        if (store.devMonitor?.unreadCount ?? 0) > 0 {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 6, height: 6)
+                                .offset(x: 2, y: -2)
+                        }
+                    }
                 }
-                .help("Dev Tools — Servers, Docker, Vercel, GCP (⌘D)")
+                .help("Dev Tools — Servers, Errors, Docker, Vercel, GCP (⌘D)")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -497,6 +617,8 @@ struct WorkspaceView: View {
                 Circle()
                     .fill(statusColor(st))
                     .frame(width: 7, height: 7)
+                    .shadow(color: st == "red" || st == "green" || st == "blue" ? statusColor(st).opacity(0.6) : .clear, radius: 3)
+                    .help(statusHelp(st))
             }
 
             Text(sess.providerTag)
@@ -583,9 +705,12 @@ struct WorkspaceView: View {
 
             if let active = store.activeSession {
                 HStack(spacing: 8) {
+                    let activeSt = store.status(for: active.tmuxName)
                     Circle()
-                        .fill(statusColor(store.status(for: active.tmuxName)))
+                        .fill(statusColor(activeSt))
                         .frame(width: 8, height: 8)
+                        .shadow(color: activeSt == "red" || activeSt == "green" || activeSt == "blue" ? statusColor(activeSt).opacity(0.6) : .clear, radius: 3)
+                        .help(statusHelp(activeSt))
 
                     if renamingSessionName == active.tmuxName {
                         TextField("Worker name", text: $renameDraft)
@@ -761,8 +886,52 @@ struct WorkspaceView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if isTerminalDropTargeted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(accentCyan, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .background(accentCyan.opacity(0.06))
+                        .padding(6)
+                        .overlay {
+                            Label("Drop files or screenshots to paste path", systemImage: "photo.badge.plus")
+                                .font(typo.bodyMedium)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial)
+                                .clipShape(Capsule())
+                        }
+                        .allowsHitTesting(false)
+                }
+
+                if let mediaToast {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Label(mediaToast, systemImage: "checkmark.circle.fill")
+                                .font(typo.captionMedium)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.78))
+                                .clipShape(Capsule())
+                                .padding(14)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onDrop(of: [.fileURL, .image], isTargeted: $isTerminalDropTargeted) { providers in
+                KliMediaPaste.extractDroppedPaths(providers: providers) { paths in
+                    guard !paths.isEmpty else { return }
+                    let escaped = paths.map(KliMediaPaste.shellEscapePath).joined(separator: " ") + " "
+                    let label = paths.count == 1
+                        ? "Dropped \(URL(fileURLWithPath: paths[0]).lastPathComponent)"
+                        : "Dropped \(paths.count) items"
+                    pasteIntoActiveTerminal(escaped, toast: label)
+                }
+                return true
+            }
         }
     }
 
@@ -903,6 +1072,16 @@ struct WorkspaceView: View {
         case "green": Color(red: 0.37, green: 0.84, blue: 0.53)
         case "bg": Color(red: 0.69, green: 0.69, blue: 1.0)
         default: .secondary
+        }
+    }
+
+    private func statusHelp(_ status: String) -> String {
+        switch status {
+        case "red": "Needs approval / blocked"
+        case "green": "Working"
+        case "blue": "Done (unread)"
+        case "bg": "Background tasks running"
+        default: "Idle"
         }
     }
 

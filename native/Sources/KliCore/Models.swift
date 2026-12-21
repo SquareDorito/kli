@@ -422,3 +422,89 @@ public struct KliGithubStatus: Codable, Sendable, Equatable {
 public struct KliGithubStatusEnvelope: Codable, Sendable {
     public let state: KliGithubStatus?
 }
+
+// MARK: - Dev Log Monitor
+
+public struct KliDevMonitorConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool?
+    public var autoForward: Bool?
+    public var autoTriage: Bool?
+    public var onlyWhenIdle: Bool?
+}
+
+public struct KliDevErrorTriage: Codable, Sendable, Equatable {
+    public let severity: String?
+    public let summary: String?
+    public let likelyFile: String?
+    public let suggestedFix: String?
+    public let model: String?
+}
+
+public struct KliDevMonitorError: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let ts: Double?
+    public let projectId: String?
+    public let projectPath: String?
+    public let serverTmuxName: String?
+    public let serverLabel: String?
+    public let headline: String
+    public let snippet: String?
+    public let forwarded: Bool?
+    public let forwardedToTmuxName: String?
+    public let forwardedToLabel: String?
+    public let status: String?
+    public let triageStatus: String?
+    public let triage: KliDevErrorTriage?
+}
+
+public struct KliDevMonitorState: Codable, Sendable, Equatable {
+    public let config: KliDevMonitorConfig?
+    public let triageAvailable: Bool?
+    public let unreadCount: Int?
+    public let errors: [KliDevMonitorError]
+}
+
+public struct KliDevMonitorEnvelope: Codable, Sendable {
+    public let state: KliDevMonitorState?
+}
+
+// MARK: - Shared Tasks & Worker Messages
+
+public struct KliTask: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let projectId: String?
+    public let title: String
+    public let description: String?
+    public let status: String
+    public let assignee: String?
+    public let priority: String?
+    public let planNotes: String?
+    public let createdAt: String?
+    public let updatedAt: String?
+}
+
+public struct KliTasksResponse: Codable, Sendable {
+    public let tasks: [KliTask]
+}
+
+public struct KliTaskResponse: Codable, Sendable {
+    public let task: KliTask
+}
+
+public struct KliWorkerMessage: Codable, Identifiable, Sendable, Equatable {
+    public let id: String
+    public let ts: Double?
+    public let fromTmuxName: String?
+    public let fromLabel: String?
+    public let toTmuxName: String?
+    public let toLabel: String?
+    public let message: String
+}
+
+public struct KliWorkerMessagesResponse: Codable, Sendable {
+    public let messages: [KliWorkerMessage]
+}
+
+public struct KliWorkerMessageEnvelope: Codable, Sendable {
+    public let entry: KliWorkerMessage?
+}

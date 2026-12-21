@@ -660,7 +660,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         break;
       }
       case 'kli_send_worker_message':
-        result = await kliRequest('POST', '/api/workers/send', {
+        result = await kliRequest('POST', '/api/workers/message', {
           fromTmuxName: args.fromTmuxName || KLI_CALLER_SESSION || 'mcp',
           toTmuxName: args.toTmuxName,
           message: args.message,

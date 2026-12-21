@@ -75,4 +75,25 @@ final class GhosttySessionPool: ObservableObject {
     func evict(_ tmuxName: String) {
         entries.removeAll { $0.id == tmuxName }
     }
+
+    @discardableResult
+    func paste(text: String, to tmuxName: String) -> Bool {
+        guard let entry = entries.first(where: { $0.id == tmuxName }) else { return false }
+        return entry.state.paste(text: text)
+    }
+
+    @discardableResult
+    func sendEnter(to tmuxName: String) -> Bool {
+        guard let entry = entries.first(where: { $0.id == tmuxName }) else { return false }
+        return entry.state.sendKey(.enter)
+    }
+
+    @discardableResult
+    func sendShiftEnter(to tmuxName: String) -> Bool {
+        guard let entry = entries.first(where: { $0.id == tmuxName }) else { return false }
+        if entry.state.performBindingAction("text:\\x1b\\r") {
+            return true
+        }
+        return entry.state.sendKey(.enter, modifiers: [.alt])
+    }
 }

@@ -9,6 +9,7 @@ struct DevToolsView: View {
 
     enum ToolTab: String, CaseIterable, Identifiable {
         case servers = "Dev Servers"
+        case errors = "Errors"
         case docker = "Docker"
         case vercel = "Vercel"
         case gcpTone = "GCP & Tone"
@@ -75,6 +76,8 @@ struct DevToolsView: View {
                 switch selectedTab {
                 case .servers:
                     serversTab
+                case .errors:
+                    errorsTab
                 case .docker:
                     dockerTab
                 case .vercel:
@@ -113,11 +116,15 @@ struct DevToolsView: View {
 
             Picker("", selection: $selectedTab) {
                 ForEach(ToolTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+                    if tab == .errors, let count = store.devMonitor?.errors.count, count > 0 {
+                        Text("Errors (\(count))").tag(tab)
+                    } else {
+                        Text(tab.rawValue).tag(tab)
+                    }
                 }
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 360)
+            .frame(maxWidth: 420)
 
             Spacer()
 
@@ -267,6 +274,164 @@ struct DevToolsView: View {
                 } else if isLoading {
                     ProgressView("Scanning dev servers & ports…")
                         .frame(maxWidth: .infinity, minHeight: 200)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    // MARK: - Dev Log Errors Tab
+
+    private var errorsTab: some View {
+        let monitor = store.devMonitor
+        let cfg = monitor?.config
+        let errors = monitor?.errors ?? []
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                // Config bar
+                HStack(spacing: 12) {
+                    Toggle("Monitor", isOn: Binding(
+                        get: { cfg?.enabled ?? true },
+                        set: { store.patchDevMonitorConfig(enabled: $0) }
+                    ))
+                    Toggle("Auto-Forward", isOn: Binding(
+                        get: { cfg?.autoForward ?? false },
+                        set: { store.patchDevMonitorConfig(autoForward: $0) }
+                    ))
+                    Toggle("Gemini Triage", isOn: Binding(
+                        get: { cfg?.autoTriage ?? true },
+                        set: { store.patchDevMonitorConfig(autoTriage: $0) }
+                    ))
+                    Toggle("Idle Only", isOn: Binding(
+                        get: { cfg?.onlyWhenIdle ?? true },
+                        set: { store.patchDevMonitorConfig(onlyWhenIdle: $0) }
+                    ))
+                    Spacer()
+                    if !errors.isEmpty {
+                        Button("Clear All") {
+                            store.clearDevErrors()
+                            statusBanner = "Cleared dev error log"
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .font(typo.caption)
+                .padding(10)
+                .background(Color.secondary.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                if errors.isEmpty {
+                    VStack(spacing: 6) {
+                        Text("No dev server errors captured.")
+                            .font(typo.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("Start a managed dev server in the Dev Servers tab — stack traces & build failures will stream here automatically.")
+                            .font(typo.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 36)
+                } else {
+                    ForEach(errors) { err in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(err.headline)
+                                    .font(typo.bodyMedium)
+                                    .lineLimit(2)
+                                Spacer()
+                                if let label = err.serverLabel, !label.isEmpty {
+                                    pill(label, color: .secondary)
+                                }
+                                if err.forwarded == true {
+                                    pill("forwarded", color: .green)
+                                } else if let st = err.status, !st.isEmpty {
+                                    pill(st, color: .orange)
+                                }
+                            }
+
+                            if let triage = err.triage, let summary = triage.summary, !summary.isEmpty {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        pill("Gemini \(triage.severity ?? "triage")", color: .accentColor)
+                                        if let file = triage.likelyFile, !file.isEmpty {
+                                            Text(file)
+                                                .font(typo.mono(delta: -2.0))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Text(summary)
+                                        .font(typo.caption)
+                                    if let fix = triage.suggestedFix, !fix.isEmpty {
+                                        Text("Fix hint: \(fix)")
+                                            .font(typo.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(8)
+                                .background(Color.accentColor.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+
+                            if let snippet = err.snippet, !snippet.isEmpty {
+                                Text(snippet)
+                                    .font(typo.mono(delta: -2.0))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(8)
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.black.opacity(0.16))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+
+                            HStack(spacing: 8) {
+                                if let active = store.activeSession {
+                                    Button("Send to \(active.label)") {
+                                        Task {
+                                            do {
+                                                try await store.forwardDevError(id: err.id, targetTmuxName: active.tmuxName)
+                                                statusBanner = "Forwarded error to \(active.label)"
+                                            } catch {
+                                                errorMessage = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+
+                                if monitor?.triageAvailable == true && err.triage == nil {
+                                    Button(err.triageStatus == "pending" ? "Triaging…" : "Gemini Triage") {
+                                        Task {
+                                            do {
+                                                try await store.triageDevError(id: err.id)
+                                                statusBanner = "Gemini triage completed"
+                                            } catch {
+                                                errorMessage = error.localizedDescription
+                                            }
+                                        }
+                                    }
+                                    .disabled(err.triageStatus == "pending")
+                                    .controlSize(.small)
+                                }
+
+                                Spacer()
+
+                                Button("Dismiss") {
+                                    store.dismissDevError(id: err.id)
+                                }
+                                .buttonStyle(.borderless)
+                                .font(typo.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color.secondary.opacity(0.07))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
                 }
             }
             .padding(14)
@@ -630,6 +795,7 @@ struct DevToolsView: View {
     private func loadCurrentTab() async {
         switch selectedTab {
         case .servers: await loadDevServers()
+        case .errors: await store.refreshDevMonitor()
         case .docker: await loadDocker()
         case .vercel: await loadVercel()
         case .gcpTone: await loadGcpAndTone()

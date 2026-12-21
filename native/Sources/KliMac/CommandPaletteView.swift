@@ -75,6 +75,32 @@ struct CommandPaletteView: View {
         )
         items.append(
             CommandPaletteItem(
+                id: "act-prompt-composer",
+                title: "Open Floating Prompt Composer",
+                subtitle: "Write multiline prompts with image/file attachments for active worker",
+                icon: "square.and.pencil",
+                badge: "⌘E",
+                action: {
+                    dismiss()
+                    store.showPromptComposer = true
+                }
+            )
+        )
+        items.append(
+            CommandPaletteItem(
+                id: "act-tasks-messages",
+                title: "Open Tasks & Worker Messages",
+                subtitle: "Manage shared tasks and message agy/codex workers",
+                icon: "checklist",
+                badge: "⌘T",
+                action: {
+                    dismiss()
+                    store.showTasksDrawer = true
+                }
+            )
+        )
+        items.append(
+            CommandPaletteItem(
                 id: "act-dev-tools",
                 title: "Open Dev Tools (Docker, Vercel, GCP, Servers)",
                 subtitle: "Manage dev servers, containers, deployments & cloud keys",

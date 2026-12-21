@@ -383,9 +383,30 @@ export async function sendKeys(
   const finalSubmitKey = submitKey || (pressEnter ? 'Enter' : null);
 
   if (keys !== undefined && keys !== null && String(keys).length > 0) {
-    await execFileAsync('tmux', ['send-keys', '-t', target, '-l', '--', String(keys)], {
-      timeout: 2000,
-    });
+    const text = String(keys);
+    if (text.includes('\n')) {
+      // Use bracketed paste via a temporary tmux buffer so multiline prompts don't submit per line
+      const bufName = `kli_paste_${process.pid}_${Date.now()}`;
+      await new Promise((resolve, reject) => {
+        const child = execFile('tmux', ['load-buffer', '-b', bufName, '-'], { timeout: 2000 }, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+        child.stdin?.end(text);
+      });
+      try {
+        await execFileAsync('tmux', ['paste-buffer', '-p', '-d', '-b', bufName, '-t', target], {
+          timeout: 2000,
+        });
+      } catch (err) {
+        await execFileAsync('tmux', ['delete-buffer', '-b', bufName], { timeout: 1000 }).catch(() => {});
+        throw err;
+      }
+    } else {
+      await execFileAsync('tmux', ['send-keys', '-t', target, '-l', '--', text], {
+        timeout: 2000,
+      });
+    }
   }
   if (finalSubmitKey) {
     if (keys && String(keys).length > 0) {

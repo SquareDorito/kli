@@ -103,3 +103,50 @@ import Testing
     #expect(gh.workers?["kli_kli_5c9f"]?.github?.pr?.number == 12)
     #expect(gh.workers?["kli_kli_5c9f"]?.github?.ciState == "passing")
 }
+
+@Test func decodesDevMonitorTasksAndMessages() throws {
+    let monitorJson = """
+    {
+      "config": { "enabled": true, "autoForward": false, "autoTriage": true, "onlyWhenIdle": true },
+      "triageAvailable": true,
+      "unreadCount": 1,
+      "errors": [
+        {
+          "id": "err1",
+          "ts": 1766270000000,
+          "serverLabel": "kli dev",
+          "headline": "TypeError: Cannot read properties of undefined",
+          "snippet": "at App.jsx:42",
+          "forwarded": false,
+          "status": "new",
+          "triage": { "severity": "high", "summary": "Missing null guard", "likelyFile": "src/App.jsx", "suggestedFix": "Add optional chaining" }
+        }
+      ]
+    }
+    """
+    let monitor = try JSONDecoder().decode(KliDevMonitorState.self, from: #require(monitorJson.data(using: .utf8)))
+    #expect(monitor.unreadCount == 1)
+    #expect(monitor.errors.first?.triage?.likelyFile == "src/App.jsx")
+
+    let tasksJson = """
+    {
+      "tasks": [
+        { "id": "task_1", "title": "Fix Shift+Enter", "status": "in_progress", "priority": "high", "assignee": "kli_kli_5c9f" }
+      ]
+    }
+    """
+    let tasks = try JSONDecoder().decode(KliTasksResponse.self, from: #require(tasksJson.data(using: .utf8))).tasks
+    #expect(tasks.count == 1)
+    #expect(tasks[0].status == "in_progress")
+
+    let msgsJson = """
+    {
+      "messages": [
+        { "id": "m1", "ts": 1766270000000, "fromLabel": "codex worker", "toTmuxName": "kli_kli_5c9f", "toLabel": "build klimac core", "message": "API ready" }
+      ]
+    }
+    """
+    let msgs = try JSONDecoder().decode(KliWorkerMessagesResponse.self, from: #require(msgsJson.data(using: .utf8))).messages
+    #expect(msgs.count == 1)
+    #expect(msgs[0].message == "API ready")
+}

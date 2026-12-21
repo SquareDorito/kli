@@ -1113,8 +1113,69 @@ export async function restoreSavedSessions({ continueLast = true } = {}) {
 }
 
 /**
+ * Classifies the live status of a captured tmux pane tail for agy, codex, or shell workers.
+ * Priority: red (approval/blocked) > green (actively working) > idle (prompt visible).
+ */
+export function classifyPaneStatus(output, { kind = 'agy', currentCommand = '' } = {}) {
+  const lines = String(output || '')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+
+  // Inspect bottom 14 non-empty lines so spinners above input boxes, tips, and custom status lines are caught
+  const tail14 = lines.slice(-14).join('\n');
+  const tail8 = lines.slice(-8).join('\n');
+
+  // 1. Blocked / needs approval (highest priority)
+  const isRed =
+    /(?:\[y\/N\]|\[Y\/n\]|\(y\/n\)|Allow\s+(?:once|always)|Press Enter to (?:continue|confirm)|Would you like to run|Yes,\s*proceed|Waiting for (?:user|approval)|Enter to submit|Space to select|↑\/↓ to (?:navigate|select)|!\s*approval\b|\[agy exited —|\[codex exited —)/i.test(
+      tail14
+    );
+  if (isRed) {
+    return { state: 'red', hasBg: false };
+  }
+
+  // 2. Actively working (MUST run before idle prompt check, since Codex keeps `? for shortcuts` visible while working)
+  // Exclude completed past tool-call lines starting with filled bullet `●`
+  const activeCandidateLines = lines
+    .slice(-14)
+    .filter((l) => !/^\s*●\s/.test(l))
+    .join('\n');
+
+  const isWorking =
+    /(?:esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿]|^\s*○\s+(?:Running|Thinking|Searching|Reading|Editing|Executing|Waiting)\b|^\s*[•◦]\s*(?:Working|Thinking|Running|Reasoning|Planning|Searching|Reading|Editing)\b|Running\s+command\.\.\.|Thinking\.\.\.|tab\s+to\s+queue\s+message)/im.test(
+      activeCandidateLines
+    );
+  if (isWorking) {
+    return { state: 'green', hasBg: false };
+  }
+
+  // 3. Idle prompt (supports default agy, custom agy statusLine, Codex prompt, and bare shell)
+  const hasAgyInputBox =
+    /──\s*ctx\s+\d+%\s*──/i.test(tail8) ||
+    /^[─━]{8,}\s*$/m.test(tail8) && /^\s*[>❯]\s*/m.test(tail8);
+  const hasCodexPrompt = /^\s*›(?:\s|$)/m.test(tail8);
+  const isIdlePrompt =
+    /\?\s+for\s+shortcuts/i.test(tail8) ||
+    hasAgyInputBox ||
+    hasCodexPrompt ||
+    /^(?:zsh|bash|fish)$/i.test(currentCommand || '');
+
+  const hasBg =
+    /\b\d+\s+(?:background\s+)?(?:tasks?|subagents?|agents?|shells?)\b|\bbackground\s+(?:tasks?|processes?|commands?|agents?)\b|[◈⚙]\s*[1-9]\d*\s*(?:sub|bg)\b/i.test(
+      tail8
+    );
+
+  if (isIdlePrompt) {
+    return { state: 'idle', hasBg };
+  }
+
+  return { state: 'unknown', hasBg };
+}
+
+/**
  * Inspects the bottom lines of each live session's active/agy pane
- * to reconcile stale 'green' / 'red' statuses on page load or manual refresh.
+ * to reconcile live 'green' / 'blue' / 'red' / 'bg' / 'grey' statuses.
  */
 export async function reconcileSessionStatuses(sessions, usageTracker) {
   if (!Array.isArray(sessions) || !usageTracker) return;
@@ -1150,37 +1211,33 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
       if (sess.suspended || sess.kind === 'server') return;
       try {
         const captured = await captureSessionPane(sess.tmuxName, {
-          lines: 25,
+          lines: 30,
           preferAgy: true,
         });
         const target = captured.target;
-        const lines = String(captured.output || '')
-          .split('\n')
-          .map((l) => l.trimEnd())
-          .filter(Boolean);
-        const bottom = lines.slice(-5).join('\n');
         const curStatus = snap.sessions?.[sess.tmuxName]?.status || 'grey';
+        const classified = classifyPaneStatus(captured.output, {
+          kind: sess.kind || 'agy',
+          currentCommand: sess.currentCommand || '',
+        });
 
-        const isRed =
-          /(?:\[y\/N\]|\[Y\/n\]|\(y\/n\)|Allow\s+(?:once|always)|Press Enter to continue|Waiting for (?:user|approval)|Enter to submit|Space to select|↑\/↓ to (?:navigate|select)|\[agy exited —)/i.test(
-            bottom
-          );
-        if (isRed) {
+        if (classified.state === 'red') {
           if (curStatus !== 'red') {
             usageTracker.setSessionStatus(sess.tmuxName, 'red', { source: 'reconcile' });
           }
           return;
         }
 
-        const isIdlePrompt =
-          /\?\s+for\s+shortcuts/i.test(bottom) ||
-          /^(?:zsh|bash|fish)$/i.test(sess.currentCommand || '');
+        if (classified.state === 'green') {
+          if (curStatus !== 'green') {
+            usageTracker.setSessionStatus(sess.tmuxName, 'green', { source: 'reconcile' });
+          }
+          return;
+        }
 
-        if (isIdlePrompt) {
+        if (classified.state === 'idle') {
           let hasBg =
-            /\b\d+\s+(?:background\s+)?(?:tasks?|subagents?|agents?|shells?)\b|\bbackground\s+(?:tasks?|processes?|commands?|agents?)\b/i.test(
-              bottom
-            ) ||
+            classified.hasBg ||
             (Array.isArray(sess.panes) &&
               sess.panes.some(
                 (p) => p.paneId !== target && !/^(?:zsh|bash|fish|agy|codex)$/i.test(p.command || '')
@@ -1215,16 +1272,6 @@ export async function reconcileSessionStatuses(sessions, usageTracker) {
               curStatus === 'green' ? 'blue' : hasBg ? 'bg' : 'grey',
               { source: 'reconcile' }
             );
-          }
-          return;
-        }
-
-        const isWorking = /(?:esc\s+to\s+(?:cancel|interrupt)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⢿⣻⣽⣾⣷⣯⣟⡿])/i.test(
-          bottom
-        );
-        if (isWorking) {
-          if (curStatus !== 'green') {
-            usageTracker.setSessionStatus(sess.tmuxName, 'green', { source: 'reconcile' });
           }
         }
       } catch {
@@ -1295,7 +1342,12 @@ export function getWorkerMessages() {
   }
 }
 
-export async function sendWorkerMessage({ fromTmuxName, toTmuxName, message }) {
+export async function sendWorkerMessage({
+  fromTmuxName,
+  toTmuxName,
+  message,
+  usageTracker = null,
+}) {
   if (!toTmuxName || !toTmuxName.startsWith(SESSION_PREFIX)) {
     throw new Error('Invalid target worker session');
   }
@@ -1307,9 +1359,20 @@ export async function sendWorkerMessage({ fromTmuxName, toTmuxName, message }) {
   const toSess = sessions.find((s) => s.tmuxName === toTmuxName);
   if (!toSess) throw new Error('Target worker session is not running');
 
-  const senderLabel = fromSess ? fromSess.label : 'coordinator';
-  const formatted = `[Message from ${senderLabel}]: ${cleanMsg}`;
-  await sendKeysToSession(toTmuxName, formatted, true, { preferAgy: true });
+  const senderLabel = fromSess ? fromSess.label : (fromTmuxName && fromTmuxName !== 'ui' ? fromTmuxName : 'coordinator');
+  const replyHint = fromSess ? ` (reply via kli_send_worker_message to ${fromSess.tmuxName})` : '';
+  const formatted = `[Message from ${senderLabel}${replyHint}]: ${cleanMsg}`;
+
+  // If targeting a busy Codex worker, use Tab to queue natively into Codex's prompt queue
+  let submitKey = null;
+  if (toSess.kind === 'codex' && usageTracker) {
+    const snap = usageTracker.getSnapshot();
+    const targetStatus = snap?.sessions?.[toTmuxName]?.status;
+    if (targetStatus === 'green') {
+      submitKey = 'Tab';
+    }
+  }
+  await sendKeysToSession(toTmuxName, formatted, true, { preferAgy: true, submitKey });
 
   const entry = {
     id: crypto.randomBytes(4).toString('hex'),

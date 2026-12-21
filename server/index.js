@@ -1017,10 +1017,10 @@ app.get('/api/workers/messages', (_req, res) => {
   res.json({ messages: getWorkerMessages() });
 });
 
-app.post('/api/workers/message', async (req, res) => {
+app.post(['/api/workers/message', '/api/workers/send'], async (req, res) => {
   try {
     const { fromTmuxName, toTmuxName, message } = req.body || {};
-    const entry = await sendWorkerMessage({ fromTmuxName, toTmuxName, message });
+    const entry = await sendWorkerMessage({ fromTmuxName, toTmuxName, message, usageTracker });
     broadcastEvent({ type: 'worker-message', entry });
     res.status(201).json({ entry });
   } catch (err) {
@@ -1569,7 +1569,7 @@ server.listen(PORT, () => {
 
   // Server-side worker status reconciler so native clients (bypassing /ws/terminal)
   // still receive live red/green/blue status transitions over /ws/events.
-  const statusReconcileMs = Number(process.env.KLI_STATUS_RECONCILE_MS ?? 5000);
+  const statusReconcileMs = Number(process.env.KLI_STATUS_RECONCILE_MS ?? 2000);
   if (Number.isFinite(statusReconcileMs) && statusReconcileMs > 0) {
     let reconciling = false;
     const pollStatuses = async () => {

@@ -8,6 +8,9 @@ public final class KliStore {
     public private(set) var sessions: [KliSession] = []
     public private(set) var usage: KliUsageSnapshot?
     public private(set) var githubStatus: KliGithubStatus?
+    public private(set) var devMonitor: KliDevMonitorState?
+    public private(set) var tasks: [KliTask] = []
+    public private(set) var workerMessages: [KliWorkerMessage] = []
     public private(set) var portsBySession: [String: [KliPortEntry]] = [:]
     public private(set) var serverURL: URL
     public private(set) var serverUnreachable: Bool = false
@@ -18,6 +21,8 @@ public final class KliStore {
     public var showCommandPalette: Bool = false
     public var showDevToolsSheet: Bool = false
     public var showGitInspector: Bool = false
+    public var showPromptComposer: Bool = false
+    public var showTasksDrawer: Bool = false
     public var lastError: String?
     public var needsAuth: Bool = false
 
@@ -101,6 +106,8 @@ public final class KliStore {
             await refresh(reconcile: true)
             await refreshPorts()
             await refreshGithubStatus(force: false)
+            await refreshDevMonitor()
+            await refreshTasksAndMessages()
         }
         startEventStream()
         pollTask?.cancel()
@@ -193,6 +200,124 @@ public final class KliStore {
                 githubStatus = updated
             }
         }
+    }
+
+    public func refreshDevMonitor() async {
+        if let fetched = try? await api.fetchDevMonitor() {
+            devMonitor = fetched
+        }
+    }
+
+    public func patchDevMonitorConfig(
+        enabled: Bool? = nil,
+        autoForward: Bool? = nil,
+        autoTriage: Bool? = nil,
+        onlyWhenIdle: Bool? = nil
+    ) {
+        Task {
+            if let updated = try? await api.patchDevMonitorConfig(
+                enabled: enabled,
+                autoForward: autoForward,
+                autoTriage: autoTriage,
+                onlyWhenIdle: onlyWhenIdle
+            ) {
+                devMonitor = updated
+            }
+        }
+    }
+
+    public func forwardDevError(id: String, targetTmuxName: String?) async throws {
+        if let updated = try await api.forwardDevError(id: id, targetTmuxName: targetTmuxName) {
+            devMonitor = updated
+        } else {
+            await refreshDevMonitor()
+        }
+    }
+
+    public func triageDevError(id: String) async throws {
+        if let updated = try await api.triageDevError(id: id) {
+            devMonitor = updated
+        } else {
+            await refreshDevMonitor()
+        }
+    }
+
+    public func dismissDevError(id: String) {
+        Task {
+            if let updated = try? await api.dismissDevError(id: id) {
+                devMonitor = updated
+            }
+        }
+    }
+
+    public func clearDevErrors() {
+        Task {
+            if let updated = try? await api.clearDevErrors() {
+                devMonitor = updated
+            }
+        }
+    }
+
+    public func refreshTasksAndMessages() async {
+        async let fetchedTasks = try? api.fetchTasks()
+        async let fetchedMessages = try? api.fetchWorkerMessages()
+        if let t = await fetchedTasks {
+            tasks = t
+        }
+        if let m = await fetchedMessages {
+            workerMessages = m
+        }
+    }
+
+    public func createTask(
+        title: String,
+        description: String = "",
+        projectId: String? = nil,
+        assignee: String = "",
+        priority: String = "medium"
+    ) async throws {
+        _ = try await api.createTask(
+            title: title,
+            description: description,
+            projectId: projectId,
+            assignee: assignee,
+            priority: priority
+        )
+        await refreshTasksAndMessages()
+    }
+
+    public func updateTask(
+        id: String,
+        status: String? = nil,
+        assignee: String? = nil,
+        priority: String? = nil
+    ) {
+        Task {
+            _ = try? await api.updateTask(id: id, status: status, assignee: assignee, priority: priority)
+            await refreshTasksAndMessages()
+        }
+    }
+
+    public func deleteTask(id: String) {
+        Task {
+            try? await api.deleteTask(id: id)
+            await refreshTasksAndMessages()
+        }
+    }
+
+    public func sendWorkerMessage(fromTmuxName: String? = "ui", toTmuxName: String, message: String) async throws {
+        _ = try await api.sendWorkerMessage(fromTmuxName: fromTmuxName, toTmuxName: toTmuxName, message: message)
+        await refreshTasksAndMessages()
+    }
+
+    public func sendKeysToActive(_ keys: String, enter: Bool = true) async throws {
+        guard let active = activeSessionName else { return }
+        try await api.sendKeys(active, keys: keys, enter: enter, preferAgy: true)
+    }
+
+    public func acknowledgeActiveIfBlue() {
+        guard let active = activeSessionName, status(for: active) == "blue" else { return }
+        Task { try? await api.acknowledgeSession(active) }
     }
 
     public func openNewWorker(projectId: String? = nil) {
@@ -495,6 +620,24 @@ public final class KliStore {
                let st = parsed.state
             {
                 githubStatus = st
+            }
+        case "dev-monitor-updated":
+            if let parsed = try? decoder.decode(KliDevMonitorEnvelope.self, from: rawData),
+               let st = parsed.state
+            {
+                devMonitor = st
+            }
+        case "tasks-updated":
+            Task { await refreshTasksAndMessages() }
+        case "worker-message":
+            if let parsed = try? decoder.decode(KliWorkerMessageEnvelope.self, from: rawData),
+               let entry = parsed.entry
+            {
+                if !workerMessages.contains(where: { $0.id == entry.id }) {
+                    workerMessages.append(entry)
+                }
+            } else {
+                Task { await refreshTasksAndMessages() }
             }
         case "session-renamed":
             if let tmuxName = ev.tmuxName, let label = ev.label {

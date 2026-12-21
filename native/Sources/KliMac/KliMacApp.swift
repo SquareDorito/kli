@@ -54,6 +54,16 @@ struct KliMacApp: App {
                     store.showDevToolsSheet.toggle()
                 }
                 .keyboardShortcut("d", modifiers: [.command])
+
+                Button("Prompt Composer") {
+                    store.showPromptComposer.toggle()
+                }
+                .keyboardShortcut("e", modifiers: [.command])
+
+                Button("Tasks & Messages") {
+                    store.showTasksDrawer.toggle()
+                }
+                .keyboardShortcut("t", modifiers: [.command])
             }
             CommandGroup(replacing: .printItem) {}
             CommandMenu("Workers") {
@@ -132,6 +142,14 @@ struct KliMacApp: App {
             }
             Button("Dev Tools…") {
                 store.showDevToolsSheet = true
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            Button("Tasks & Messages…") {
+                store.showTasksDrawer = true
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+            Button("Prompt Composer…") {
+                store.showPromptComposer = true
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
             Button("Sleep Idle Workers") {

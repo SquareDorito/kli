@@ -181,6 +181,18 @@ public actor KliAPIClient {
         _ = try await send(req)
     }
 
+    public func sendKeys(_ tmuxName: String, keys: String, enter: Bool = true, preferAgy: Bool = true) async throws {
+        let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
+        let payload: [String: Any] = [
+            "keys": keys,
+            "enter": enter,
+            "preferAgy": preferAgy,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/sessions/\(encoded)/keys", method: "POST", body: body)
+        _ = try await send(req)
+    }
+
     public func updateUsageConfig(
         enabled: Bool? = nil,
         thresholdPct: Int? = nil,
@@ -360,6 +372,147 @@ public actor KliAPIClient {
         let req = try makeRequest(path: "/api/github/events/\(encoded)/notify", method: "POST", body: Data("{}".utf8))
         let data = try await send(req)
         return try? decoder.decode(KliGithubStatusEnvelope.self, from: data).state
+    }
+
+    // MARK: - Dev Log Monitor
+
+    public func fetchDevMonitor() async throws -> KliDevMonitorState {
+        let req = try makeRequest(path: "/api/dev-monitor")
+        let data = try await send(req)
+        return try decoder.decode(KliDevMonitorState.self, from: data)
+    }
+
+    public func patchDevMonitorConfig(
+        enabled: Bool? = nil,
+        autoForward: Bool? = nil,
+        autoTriage: Bool? = nil,
+        onlyWhenIdle: Bool? = nil
+    ) async throws -> KliDevMonitorState? {
+        var payload: [String: Any] = [:]
+        if let enabled { payload["enabled"] = enabled }
+        if let autoForward { payload["autoForward"] = autoForward }
+        if let autoTriage { payload["autoTriage"] = autoTriage }
+        if let onlyWhenIdle { payload["onlyWhenIdle"] = onlyWhenIdle }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/dev-monitor/config", method: "PATCH", body: body)
+        let data = try await send(req)
+        return try? decoder.decode(KliDevMonitorEnvelope.self, from: data).state
+    }
+
+    public func forwardDevError(id: String, targetTmuxName: String?) async throws -> KliDevMonitorState? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if let targetTmuxName, !targetTmuxName.isEmpty {
+            payload["targetTmuxName"] = targetTmuxName
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/dev-monitor/errors/\(encoded)/forward", method: "POST", body: body, timeout: 20)
+        let data = try await send(req)
+        return try? decoder.decode(KliDevMonitorEnvelope.self, from: data).state
+    }
+
+    public func triageDevError(id: String) async throws -> KliDevMonitorState? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(path: "/api/dev-monitor/errors/\(encoded)/triage", method: "POST", body: Data("{}".utf8), timeout: 35)
+        let data = try await send(req)
+        return try? decoder.decode(KliDevMonitorEnvelope.self, from: data).state
+    }
+
+    public func dismissDevError(id: String) async throws -> KliDevMonitorState? {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(path: "/api/dev-monitor/errors/\(encoded)", method: "DELETE")
+        let data = try await send(req)
+        return try? decoder.decode(KliDevMonitorEnvelope.self, from: data).state
+    }
+
+    public func clearDevErrors() async throws -> KliDevMonitorState? {
+        let req = try makeRequest(path: "/api/dev-monitor/errors", method: "DELETE")
+        let data = try await send(req)
+        return try? decoder.decode(KliDevMonitorEnvelope.self, from: data).state
+    }
+
+    // MARK: - Shared Tasks & Worker Messages
+
+    public func fetchTasks(projectId: String? = nil) async throws -> [KliTask] {
+        var comps = URLComponents()
+        comps.path = "/api/tasks"
+        if let projectId, !projectId.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "projectId", value: projectId)]
+        }
+        let req = try makeRequest(path: comps.string ?? "/api/tasks")
+        let data = try await send(req)
+        return try decoder.decode(KliTasksResponse.self, from: data).tasks
+    }
+
+    public func createTask(
+        title: String,
+        description: String = "",
+        projectId: String? = nil,
+        status: String = "todo",
+        assignee: String = "",
+        priority: String = "medium"
+    ) async throws -> KliTask {
+        var payload: [String: Any] = [
+            "title": title,
+            "description": description,
+            "status": status,
+            "assignee": assignee,
+            "priority": priority,
+        ]
+        if let projectId, !projectId.isEmpty {
+            payload["projectId"] = projectId
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/tasks", method: "POST", body: body)
+        let data = try await send(req)
+        return try decoder.decode(KliTaskResponse.self, from: data).task
+    }
+
+    public func updateTask(
+        id: String,
+        title: String? = nil,
+        description: String? = nil,
+        status: String? = nil,
+        assignee: String? = nil,
+        priority: String? = nil
+    ) async throws -> KliTask {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if let title { payload["title"] = title }
+        if let description { payload["description"] = description }
+        if let status { payload["status"] = status }
+        if let assignee { payload["assignee"] = assignee }
+        if let priority { payload["priority"] = priority }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/tasks/\(encoded)", method: "PATCH", body: body)
+        let data = try await send(req)
+        return try decoder.decode(KliTaskResponse.self, from: data).task
+    }
+
+    public func deleteTask(id: String) async throws {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(path: "/api/tasks/\(encoded)", method: "DELETE")
+        _ = try await send(req)
+    }
+
+    public func fetchWorkerMessages() async throws -> [KliWorkerMessage] {
+        let req = try makeRequest(path: "/api/workers/messages")
+        let data = try await send(req)
+        return try decoder.decode(KliWorkerMessagesResponse.self, from: data).messages
+    }
+
+    public func sendWorkerMessage(fromTmuxName: String?, toTmuxName: String, message: String) async throws -> KliWorkerMessage? {
+        var payload: [String: Any] = [
+            "toTmuxName": toTmuxName,
+            "message": message,
+        ]
+        if let fromTmuxName, !fromTmuxName.isEmpty {
+            payload["fromTmuxName"] = fromTmuxName
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/workers/message", method: "POST", body: body)
+        let data = try await send(req)
+        return try? decoder.decode(KliWorkerMessageEnvelope.self, from: data).entry
     }
 
     // MARK: - Events WebSocket
