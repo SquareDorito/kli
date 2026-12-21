@@ -373,3 +373,304 @@ test('GitHubMonitor prefers `codex queue --thread --message --resume` when threa
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('GitHubMonitor ignores foreign commits on main without a PR and does not spam on git pull', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kli-gh-rusty-'));
+  const configFile = path.join(tmpDir, 'github-monitor.json');
+  try {
+    let localHead = '77b3f44398d221bc47fdcd06162b0dd30038cd04';
+    let remoteRun = {
+      databaseId: 100,
+      name: 'CI',
+      status: 'completed',
+      conclusion: 'success',
+      url: 'https://github.com/jaequery/rusty/actions/runs/100',
+      headSha: '77b3f44398d221bc47fdcd06162b0dd30038cd04',
+    };
+    const queueCalls = [];
+
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'codex' && args[0] === 'queue') {
+        queueCalls.push(args);
+        return { stdout: 'queued', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'auth') return { stdout: 'ok', stderr: '' };
+      if (cmd === 'git' && args.includes('--porcelain=v2')) {
+        return {
+          stdout: [
+            `# branch.oid ${localHead}`,
+            '# branch.head main',
+            '# branch.upstream origin/main',
+            '# branch.ab +0 -0',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd === 'git' && args.includes('--git-common-dir')) {
+        return { stdout: '.git\n.git\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('get-url') && args.includes('origin')) {
+        return { stdout: 'https://github.com/jaequery/rusty.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'pr') {
+        return { stdout: '[]', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'run') {
+        return { stdout: JSON.stringify([remoteRun]), stderr: '' };
+      }
+      throw new Error('unexpected');
+    };
+
+    const monitor = new GitHubMonitor({
+      configFile,
+      execImpl: fakeExec,
+      listSessionsImpl: async () => [
+        {
+          tmuxName: 'kli_rusty_ec64',
+          label: 'Bangkok artifact map',
+          projectId: 'proj_rusty',
+          projectPath: tmpDir,
+          currentPath: tmpDir,
+          kind: 'codex',
+          suspended: false,
+        },
+      ],
+      findCodexThreadIdImpl: async () => '01a29625-5ba2-7dc1-b497-6a224bc556a8',
+      sendKeysImpl: async () => {
+        throw new Error('should not fall back to sendKeys');
+      },
+      usageTrackerImpl: { getSnapshot: () => ({ sessions: {} }) },
+    });
+
+    // Baseline on 77b3f44
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 0);
+
+    // Other contributors merge 4 commits to main while worker stays on 77b3f44
+    for (const [id, sha] of [
+      [101, '8b856b36b7adbba276398338de7476e0dd75be54'],
+      [102, '356470328b0cf7047e6b655f8cd77347c0d456e3'],
+      [103, '30db5503116a15ab3ad4cd8a51527bce63ebe11d'],
+      [104, '75fc35bd6b94542fe890d43593395a25eb700f26'],
+    ]) {
+      remoteRun = { ...remoteRun, databaseId: id, headSha: sha, status: 'in_progress', conclusion: '' };
+      await monitor.pollGitHubOnce();
+      remoteRun = { ...remoteRun, databaseId: id, headSha: sha, status: 'completed', conclusion: 'success' };
+      await monitor.pollGitHubOnce();
+    }
+    assert.equal(queueCalls.length, 0);
+
+    // Worker later pulls 75fc35b (already passing) -> still no notification
+    localHead = '75fc35bd6b94542fe890d43593395a25eb700f26';
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 0);
+
+    // Worker pushes its own commit and CI transitions pending -> passing -> notifies once
+    localHead = 'aaaa111122223333444455556666777788889999';
+    remoteRun = {
+      ...remoteRun,
+      databaseId: 105,
+      headSha: localHead,
+      status: 'in_progress',
+      conclusion: '',
+    };
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 0);
+
+    remoteRun = {
+      ...remoteRun,
+      databaseId: 105,
+      headSha: localHead,
+      status: 'completed',
+      conclusion: 'success',
+    };
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GitHubMonitor deduplicates oscillating CI states, transient gh errors, and branch switches', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kli-gh-dedupe-'));
+  const configFile = path.join(tmpDir, 'github-monitor.json');
+  try {
+    let branch = 'feat/pr1';
+    let headSha = '1111111';
+    let ghShouldFail = false;
+    let currentPrRollup = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: '' }];
+    const queueCalls = [];
+
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'codex' && args[0] === 'queue') {
+        queueCalls.push(args);
+        return { stdout: 'queued', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'auth') return { stdout: 'ok', stderr: '' };
+      if (cmd === 'git' && args.includes('--porcelain=v2')) {
+        return { stdout: `# branch.oid ${headSha}\n# branch.head ${branch}\n`, stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('--git-common-dir')) {
+        return { stdout: '.git\n.git\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('get-url') && args.includes('origin')) {
+        return { stdout: 'https://github.com/SquareDorito/kli.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'pr') {
+        if (ghShouldFail) throw new Error('network timeout');
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 22,
+              title: 'Dedupe PR',
+              url: 'https://github.com/SquareDorito/kli/pull/22',
+              state: 'OPEN',
+              headRefOid: headSha,
+              statusCheckRollup: currentPrRollup,
+            },
+          ]),
+          stderr: '',
+        };
+      }
+      if (cmd === 'gh' && args[0] === 'run') {
+        if (ghShouldFail) throw new Error('network timeout');
+        return { stdout: '[]', stderr: '' };
+      }
+      throw new Error('no upstream');
+    };
+
+    const monitor = new GitHubMonitor({
+      configFile,
+      execImpl: fakeExec,
+      listSessionsImpl: async () => [
+        {
+          tmuxName: 'kli_codex_dedupe',
+          label: 'dedupe worker',
+          projectId: 'proj_kli',
+          projectPath: tmpDir,
+          currentPath: tmpDir,
+          kind: 'codex',
+          suspended: false,
+        },
+      ],
+      findCodexThreadIdImpl: async () => '01a28ec8-b5db-7771-bff1-c13f41faf869',
+      usageTrackerImpl: { getSnapshot: () => ({ sessions: {} }) },
+    });
+
+    // 1. Baseline pending -> passing -> notifies once
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    currentPrRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+
+    // 2. Second workflow briefly shows pending then returns passing on same commit -> NO duplicate
+    currentPrRollup = [
+      { name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'deploy', status: 'IN_PROGRESS', conclusion: '' },
+    ];
+    await monitor.pollGitHubOnce();
+    currentPrRollup = [
+      { name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'deploy', status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ];
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+
+    // 3. Transient gh error does not reset state or trigger duplicate on recovery
+    ghShouldFail = true;
+    await monitor.pollGitHubOnce();
+    ghShouldFail = false;
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+
+    // 4. Switching to another already-passing branch establishes silent baseline
+    branch = 'feat/pr2';
+    headSha = '2222222';
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+    assert.equal(queueCalls.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GitHubMonitor does not double-deliver via TUI sendKeys when codex queue times out', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kli-gh-timeout-'));
+  const configFile = path.join(tmpDir, 'github-monitor.json');
+  try {
+    let currentPrRollup = [{ name: 'ci', status: 'IN_PROGRESS', conclusion: '' }];
+    const sent = [];
+
+    const fakeExec = async (cmd, args) => {
+      if (cmd === 'codex' && args[0] === 'queue') {
+        const err = new Error('Command timed out');
+        err.killed = true;
+        err.code = 'ETIMEDOUT';
+        throw err;
+      }
+      if (cmd === 'gh' && args[0] === 'auth') return { stdout: 'ok', stderr: '' };
+      if (cmd === 'git' && args.includes('--porcelain=v2')) {
+        return { stdout: '# branch.oid ccc3333\n# branch.head feat/timeout\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('--git-common-dir')) {
+        return { stdout: '.git\n.git\n', stderr: '' };
+      }
+      if (cmd === 'git' && args.includes('get-url') && args.includes('origin')) {
+        return { stdout: 'https://github.com/SquareDorito/kli.git\n', stderr: '' };
+      }
+      if (cmd === 'gh' && args[0] === 'pr') {
+        return {
+          stdout: JSON.stringify([
+            {
+              number: 33,
+              title: 'Timeout PR',
+              url: 'https://github.com/SquareDorito/kli/pull/33',
+              state: 'OPEN',
+              headRefOid: 'ccc3333',
+              statusCheckRollup: currentPrRollup,
+            },
+          ]),
+          stderr: '',
+        };
+      }
+      throw new Error('no upstream');
+    };
+
+    const monitor = new GitHubMonitor({
+      configFile,
+      execImpl: fakeExec,
+      listSessionsImpl: async () => [
+        {
+          tmuxName: 'kli_codex_timeout',
+          label: 'timeout worker',
+          projectId: 'proj_kli',
+          projectPath: tmpDir,
+          currentPath: tmpDir,
+          kind: 'codex',
+          suspended: false,
+        },
+      ],
+      findCodexThreadIdImpl: async () => '01a28ec8-b5db-7771-bff1-c13f41faf869',
+      sendKeysImpl: async (tmuxName, text) => {
+        sent.push({ tmuxName, text });
+      },
+      usageTrackerImpl: { getSnapshot: () => ({ sessions: {} }) },
+    });
+
+    await monitor.pollGitOnce();
+    await monitor.pollGitHubOnce();
+
+    currentPrRollup = [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
+    await monitor.pollGitHubOnce();
+
+    assert.equal(sent.length, 0);
+    assert.equal(monitor.events[0].status, 'queued_codex');
+    assert.equal(monitor.events[0].deliveryMethod, 'codex_queue_unconfirmed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

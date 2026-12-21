@@ -135,6 +135,19 @@ const FAIL_CONCLUSIONS = new Set([
 
 const PASS_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 
+const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'dev']);
+
+function normalizeSha(sha) {
+  return String(sha || '').trim().toLowerCase();
+}
+
+function shasMatch(a, b) {
+  const sa = normalizeSha(a);
+  const sb = normalizeSha(b);
+  if (!sa || !sb) return false;
+  return sa === sb || sa.startsWith(sb) || sb.startsWith(sa);
+}
+
 /**
  * Normalizes GitHub `statusCheckRollup` entries (CheckRun or StatusContext)
  * or fallback Actions workflow run into a single CI summary.
@@ -414,6 +427,7 @@ async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync,
   let pr = null;
   let latestRun = null;
   let ciSummary = summarizeChecks([], null);
+  let anyQuerySucceeded = false;
 
   // 1. Check for an open PR matching this branch on origin (and upstream if this is a fork)
   for (const targetRepo of repoOrder) {
@@ -437,6 +451,7 @@ async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync,
         { timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }
       );
       const list = JSON.parse(stdout || '[]');
+      anyQuerySucceeded = true;
       if (Array.isArray(list) && list.length > 0) {
         const item = list[0];
         resolvedRepo = targetRepo;
@@ -479,6 +494,7 @@ async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync,
           { timeout: 10_000, maxBuffer: 1024 * 1024 }
         );
         const runs = JSON.parse(stdout || '[]');
+        anyQuerySucceeded = true;
         if (Array.isArray(runs) && runs.length > 0) {
           const r = runs[0];
           resolvedRepo = targetRepo;
@@ -497,6 +513,10 @@ async function fetchGitHubBranchInfo(repoSlug, branch, execImpl = execFileAsync,
         // ignore repos without GitHub Actions
       }
     }
+  }
+
+  if (!anyQuerySucceeded) {
+    return null;
   }
 
   return {
@@ -525,8 +545,10 @@ export class GitHubMonitor extends EventEmitter {
     this.workers = {}; // tmuxName -> combined git + github status
     this.events = []; // recent CI transition events (newest first, max 40)
     this._ghCache = new Map(); // `${repoSlug}:${branch}` -> gh info
-    this._lastCiByWorker = new Map(); // tmuxName -> { key, ciState }
+    this._lastCiByWorker = new Map(); // tmuxName -> { refKey, headSha, ciState, foreign }
+    this._notifiedCiByWorker = new Map(); // tmuxName -> Set<string> of delivered `${refKey}:${headSha}:${ciState}`
     this._pendingCiEventByWorker = new Map(); // tmuxName -> event waiting for worker to go idle
+    this._deliveringWorkers = new Set(); // tmuxName currently delivering a CI message
     this.lastGitPollAt = null;
     this.lastGhPollAt = null;
     this._gitTimer = null;
@@ -634,43 +656,85 @@ export class GitHubMonitor extends EventEmitter {
   }
 
   async _deliverCiEventToWorker(event, { force = false } = {}) {
+    if (!force && event.notified) return false;
+    if (!force && this._deliveringWorkers.has(event.tmuxName)) return false;
+
     const workerKind = this.workers[event.tmuxName]?.kind || event.workerKind || 'agy';
     const prompt = formatCiHookPrompt(event);
 
-    // Codex CLI provides `codex queue --thread <uuid> --message <text> --resume`
-    // to enqueue messages directly into the session's native queue without touching
-    // the TUI prompt box. Fall back to `Tab` (busy) / `Enter` (idle) if unavailable.
-    if (workerKind === 'codex') {
-      try {
-        const threadId = await this.findCodexThreadIdImpl(event.tmuxName);
-        if (threadId) {
-          await this.execImpl(
-            'codex',
-            ['queue', '--thread', threadId, '--message', prompt, '--resume'],
-            { timeout: 10_000 }
-          );
+    this._deliveringWorkers.add(event.tmuxName);
+    try {
+      // Codex CLI provides `codex queue --thread <uuid> --message <text> --resume`
+      // to enqueue messages directly into the session's native queue without touching
+      // the TUI prompt box. Fall back to `Tab` (busy) / `Enter` (idle) if unavailable.
+      if (workerKind === 'codex') {
+        try {
+          const threadId = await this.findCodexThreadIdImpl(event.tmuxName);
+          if (threadId) {
+            await this.execImpl(
+              'codex',
+              ['queue', '--thread', threadId, '--message', prompt, '--resume'],
+              { timeout: 15_000 }
+            );
+            event.notified = true;
+            event.notifiedAt = Date.now();
+            event.status = 'queued_codex';
+            event.deliveryMethod = 'codex_queue';
+            this._pendingCiEventByWorker.delete(event.tmuxName);
+            return true;
+          }
+        } catch (err) {
+          // If `codex queue` timed out or output indicates the message was already
+          // queued before `--resume` finished, avoid falling back to TUI sendKeys
+          // so we never double-queue the same CI notification.
+          const combinedOut = `${err?.stdout || ''}\n${err?.stderr || ''}`;
+          const maybeQueued =
+            Boolean(err?.killed) ||
+            err?.code === 'ETIMEDOUT' ||
+            /\bqueued\b/i.test(combinedOut);
+          if (maybeQueued) {
+            event.notified = true;
+            event.notifiedAt = Date.now();
+            event.status = 'queued_codex';
+            event.deliveryMethod = 'codex_queue_unconfirmed';
+            this._pendingCiEventByWorker.delete(event.tmuxName);
+            return true;
+          }
+          // fall back to TUI sendKeys below
+        }
+
+        const codexBusy = await this._isCodexWorkerBusy(event.tmuxName);
+        const submitKey = codexBusy ? 'Tab' : 'Enter';
+        try {
+          await this.sendKeysImpl(event.tmuxName, prompt, true, {
+            preferAgy: true,
+            submitKey,
+          });
           event.notified = true;
           event.notifiedAt = Date.now();
-          event.status = 'queued_codex';
-          event.deliveryMethod = 'codex_queue';
+          event.status = codexBusy ? 'queued_codex' : 'notified';
+          event.deliveryMethod = `tui_${submitKey.toLowerCase()}`;
           this._pendingCiEventByWorker.delete(event.tmuxName);
           return true;
+        } catch (err) {
+          event.status = 'notify_failed';
+          event.error = err instanceof Error ? err.message : String(err);
+          return false;
         }
-      } catch {
-        // fall back to TUI sendKeys below
       }
 
-      const codexBusy = await this._isCodexWorkerBusy(event.tmuxName);
-      const submitKey = codexBusy ? 'Tab' : 'Enter';
+      const busy = this._isWorkerBusy(event.tmuxName);
+      if (!force && this.config.onlyWhenIdle && busy) {
+        event.status = 'queued_busy';
+        this._pendingCiEventByWorker.set(event.tmuxName, event);
+        return false;
+      }
+
       try {
-        await this.sendKeysImpl(event.tmuxName, prompt, true, {
-          preferAgy: true,
-          submitKey,
-        });
+        await this.sendKeysImpl(event.tmuxName, prompt, true, { preferAgy: true });
         event.notified = true;
         event.notifiedAt = Date.now();
-        event.status = codexBusy ? 'queued_codex' : 'notified';
-        event.deliveryMethod = `tui_${submitKey.toLowerCase()}`;
+        event.status = 'notified';
         this._pendingCiEventByWorker.delete(event.tmuxName);
         return true;
       } catch (err) {
@@ -678,26 +742,8 @@ export class GitHubMonitor extends EventEmitter {
         event.error = err instanceof Error ? err.message : String(err);
         return false;
       }
-    }
-
-    const busy = this._isWorkerBusy(event.tmuxName);
-    if (!force && this.config.onlyWhenIdle && busy) {
-      event.status = 'queued_busy';
-      this._pendingCiEventByWorker.set(event.tmuxName, event);
-      return false;
-    }
-
-    try {
-      await this.sendKeysImpl(event.tmuxName, prompt, true, { preferAgy: true });
-      event.notified = true;
-      event.notifiedAt = Date.now();
-      event.status = 'notified';
-      this._pendingCiEventByWorker.delete(event.tmuxName);
-      return true;
-    } catch (err) {
-      event.status = 'notify_failed';
-      event.error = err instanceof Error ? err.message : String(err);
-      return false;
+    } finally {
+      this._deliveringWorkers.delete(event.tmuxName);
     }
   }
 
@@ -731,34 +777,78 @@ export class GitHubMonitor extends EventEmitter {
     if ((kind !== 'agy' && kind !== 'codex') || sess.suspended) return;
 
     const ciState = ghInfo.ciState || 'none';
-    const headSha = ghInfo.pr?.headSha || ghInfo.latestRun?.headSha || gitInfo.headSha || '';
+    const remoteSha = ghInfo.pr?.headSha || ghInfo.latestRun?.headSha || '';
+    const localSha = gitInfo.headSha || '';
+    const headSha = remoteSha || localSha || '';
     const refKey = `${ghInfo.repoSlug}:${gitInfo.branch}`;
     const prev = this._lastCiByWorker.get(sess.tmuxName);
+
+    // Do not overwrite a known state with transient `none` on the same ref/commit
+    if (ciState === 'none' && prev && prev.refKey === refKey && shasMatch(prev.headSha, headSha)) {
+      return;
+    }
+
+    const hasPr = Boolean(ghInfo.pr);
+    const isDefaultBranch = DEFAULT_BRANCHES.has(String(gitInfo.branch || '').toLowerCase());
+    let isForeignCommit = false;
+    if (localSha && remoteSha && !shasMatch(localSha, remoteSha)) {
+      if (!hasPr) {
+        // On non-PR branches (e.g. `main`), remote CI runs for other commits do not
+        // belong to this worker's checkout.
+        isForeignCommit = true;
+      } else if ((gitInfo.behind || 0) > 0 || (gitInfo.ahead || 0) === 0) {
+        // On an open PR, skip if local checkout is behind remote or has no local commits
+        // ahead of the PR head (e.g. someone else pushed or checkout is out of sync).
+        isForeignCommit = true;
+      }
+    }
 
     this._lastCiByWorker.set(sess.tmuxName, {
       refKey,
       headSha,
       ciState,
+      foreign: isForeignCommit,
     });
 
-    // Establish initial baseline silently so booting KLI doesn't spam workers with old CI runs
-    if (!prev) return;
+    // Never notify for commits that don't belong to this worker
+    if (isForeignCommit) return;
+
+    // Establish initial baseline silently so booting KLI, switching branches, or
+    // catching up from a foreign commit doesn't spam workers with old CI runs.
+    if (!prev || prev.refKey !== refKey || prev.foreign) return;
 
     // Ignore unchanged state on the same commit
-    if (prev.refKey === refKey && prev.headSha === headSha && prev.ciState === ciState) {
+    if (shasMatch(prev.headSha, headSha) && prev.ciState === ciState) {
       return;
     }
 
+    const shaChanged = Boolean(prev.headSha && headSha && !shasMatch(prev.headSha, headSha));
+
     const transitionedToFail =
       ciState === 'failing' &&
-      (prev.ciState !== 'failing' || prev.headSha !== headSha);
+      (prev.ciState !== 'failing' || shaChanged);
+
+    // On a default branch without an open PR, do not fire `passing -> passing`
+    // when HEAD changes (e.g. after `git pull` of an already-green commit).
     const transitionedToPass =
       ciState === 'passing' &&
       (prev.ciState === 'pending' ||
         prev.ciState === 'failing' ||
-        (prev.headSha && headSha && prev.headSha !== headSha));
+        (shaChanged && (hasPr || !isDefaultBranch)));
 
     if (!transitionedToFail && !transitionedToPass) return;
+
+    // Deduplicate per worker + ref + commit + CI state so transient check
+    // oscillations or multi-workflow runs never queue duplicate messages.
+    const dedupeKey = `${refKey}:${normalizeSha(headSha)}:${ciState}`;
+    let notifiedSet = this._notifiedCiByWorker.get(sess.tmuxName);
+    if (!notifiedSet) {
+      notifiedSet = new Set();
+      this._notifiedCiByWorker.set(sess.tmuxName, notifiedSet);
+    }
+    if (notifiedSet.has(dedupeKey)) {
+      return;
+    }
 
     const shouldNotify =
       (transitionedToFail && this.config.notifyOnCiFail) ||
@@ -792,6 +882,11 @@ export class GitHubMonitor extends EventEmitter {
     if (this.events.length > 40) this.events.length = 40;
 
     if (shouldNotify) {
+      notifiedSet.add(dedupeKey);
+      if (notifiedSet.size > 100) {
+        const oldest = notifiedSet.values().next().value;
+        notifiedSet.delete(oldest);
+      }
       await this._deliverCiEventToWorker(event, { force: false });
     }
 
@@ -811,6 +906,7 @@ export class GitHubMonitor extends EventEmitter {
         if (!liveSet.has(key)) {
           delete this.workers[key];
           this._lastCiByWorker.delete(key);
+          this._notifiedCiByWorker.delete(key);
           this._pendingCiEventByWorker.delete(key);
         }
       }
