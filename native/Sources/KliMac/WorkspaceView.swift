@@ -29,6 +29,7 @@ struct WorkspaceView: View {
     @State private var editingAliasProject: KliProject?
     @State private var aliasDraft: String = ""
     @State private var restartingLocalServer: Bool = false
+    @State private var dragTargetProjectId: String?
 
     private var isDark: Bool { themeName != "light" }
 
@@ -179,6 +180,28 @@ struct WorkspaceView: View {
                 }
                 return nil
             }
+            // Arrow key navigation (126 = Up, 125 = Down) — works even while terminal has focus
+            if event.keyCode == 126 || event.keyCode == 125 {
+                let delta = event.keyCode == 126 ? -1 : 1
+                let hasModalOpen = MainActor.assumeIsolated {
+                    store.showCommandPalette || store.showNewWorkerSheet
+                        || store.showDevToolsSheet || store.showGitInspector || store.needsAuth
+                }
+                if !hasModalOpen {
+                    if mods == [.command, .shift] {
+                        MainActor.assumeIsolated {
+                            store.stepProject(delta: delta)
+                        }
+                        return nil
+                    }
+                    if mods == [.command] {
+                        MainActor.assumeIsolated {
+                            store.stepWorkerInProject(delta: delta)
+                        }
+                        return nil
+                    }
+                }
+            }
             return event
         }
     }
@@ -263,50 +286,95 @@ struct WorkspaceView: View {
                     if !isCollapsed {
                         ForEach(workers) { sess in
                             workerRow(sess, project: project)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let draggedId = items.first, draggedId != project.id else { return false }
+                                    store.moveProject(id: draggedId, onto: project.id)
+                                    dragTargetProjectId = nil
+                                    return true
+                                } isTargeted: { targeted in
+                                    if targeted {
+                                        dragTargetProjectId = project.id
+                                    } else if dragTargetProjectId == project.id {
+                                        dragTargetProjectId = nil
+                                    }
+                                }
                         }
                     }
                 } header: {
-                    HStack(spacing: 5) {
-                        Button {
-                            toggleProjectCollapsed(project.id)
-                        } label: {
-                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 12)
+                    VStack(spacing: 2) {
+                        if dragTargetProjectId == project.id {
+                            Rectangle()
+                                .fill(accentCyan)
+                                .frame(height: 2)
+                                .clipShape(Capsule())
                         }
-                        .buttonStyle(.borderless)
-
-                        Text(project.displayName)
-                            .font(typo.font(delta: -1.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-
-                        if isCollapsed && !workers.isEmpty {
-                            Text("\(workers.count)")
-                                .font(typo.micro)
-                                .foregroundStyle(.tertiary)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        ForEach(projectPorts.prefix(2), id: \.self) { port in
-                            Button(":\(port)") {
-                                if let url = URL(string: "http://localhost:\(port)") {
-                                    NSWorkspace.shared.open(url)
-                                }
+                        HStack(spacing: 5) {
+                            Button {
+                                toggleProjectCollapsed(project.id)
+                            } label: {
+                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 12)
                             }
                             .buttonStyle(.borderless)
-                            .font(typo.micro)
-                            .foregroundStyle(accentCyan)
-                            .help("Open http://localhost:\(port)")
-                        }
 
-                        if let branch = project.branch, !branch.isEmpty {
-                            Text(branch)
-                                .font(typo.mono(delta: -3.0))
-                                .foregroundStyle(.tertiary)
+                            Text(project.displayName)
+                                .font(typo.font(delta: -1.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
+
+                            if isCollapsed && !workers.isEmpty {
+                                Text("\(workers.count)")
+                                    .font(typo.micro)
+                                    .foregroundStyle(.tertiary)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            ForEach(projectPorts.prefix(2), id: \.self) { port in
+                                Button(":\(port)") {
+                                    if let url = URL(string: "http://localhost:\(port)") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(typo.micro)
+                                .foregroundStyle(accentCyan)
+                                .help("Open http://localhost:\(port)")
+                            }
+
+                            if let branch = project.branch, !branch.isEmpty {
+                                Text(branch)
+                                    .font(typo.mono(delta: -3.0))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .draggable(project.id) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(accentCyan)
+                            Text(project.displayName)
+                                .font(typo.bodyMedium)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(bgHeader)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        guard let draggedId = items.first, draggedId != project.id else { return false }
+                        store.moveProject(id: draggedId, onto: project.id)
+                        dragTargetProjectId = nil
+                        return true
+                    } isTargeted: { targeted in
+                        if targeted {
+                            dragTargetProjectId = project.id
+                        } else if dragTargetProjectId == project.id {
+                            dragTargetProjectId = nil
                         }
                     }
                     .contextMenu {

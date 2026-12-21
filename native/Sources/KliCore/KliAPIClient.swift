@@ -108,6 +108,12 @@ public actor KliAPIClient {
         _ = try await send(req)
     }
 
+    public func reorderProjects(ids: [String]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["ids": ids])
+        let req = try makeRequest(path: "/api/projects/reorder", method: "PUT", body: body)
+        _ = try await send(req)
+    }
+
     public func openInRex(_ tmuxName: String) async throws {
         let encoded = tmuxName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tmuxName
         let req = try makeRequest(path: "/api/sessions/\(encoded)/open-in-rex", method: "POST", body: Data("{}".utf8))

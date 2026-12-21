@@ -13,6 +13,7 @@ import {
   listProjects,
   addProject,
   removeProject,
+  reorderProjects,
   updateProject,
   getProjectById,
   browseDirectories,
@@ -276,6 +277,15 @@ app.delete('/api/projects/:id', async (req, res) => {
     res.json({ ...result, killedSessions });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/projects/reorder', async (req, res) => {
+  try {
+    const ordered = reorderProjects(req.body?.ids);
+    res.json({ ok: true, projects: ordered });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 

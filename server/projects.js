@@ -210,6 +210,28 @@ export function removeProject(id) {
   return { removed: projects.length !== next.length };
 }
 
+export function reorderProjects(orderedIds) {
+  if (!Array.isArray(orderedIds)) {
+    throw new Error('ids must be an array');
+  }
+  const raw = loadRawProjects();
+  const byId = new Map(raw.map((p) => [p.id, p]));
+  const next = [];
+  const seen = new Set();
+  for (const id of orderedIds) {
+    const proj = byId.get(String(id));
+    if (proj && !seen.has(proj.id)) {
+      next.push(proj);
+      seen.add(proj.id);
+    }
+  }
+  for (const proj of raw) {
+    if (!seen.has(proj.id)) next.push(proj);
+  }
+  saveRawProjects(next);
+  return next;
+}
+
 export async function updateProject(id, { alias, name, color } = {}) {
   const projects = loadRawProjects();
   const idx = projects.findIndex((p) => p.id === id);

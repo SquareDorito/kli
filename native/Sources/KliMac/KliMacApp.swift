@@ -57,25 +57,25 @@ struct KliMacApp: App {
             }
             CommandGroup(replacing: .printItem) {}
             CommandMenu("Workers") {
-                Button("Previous Worker") {
-                    store.stepWorker(delta: -1)
+                Button("Previous Worker in Project") {
+                    store.stepWorkerInProject(delta: -1)
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.option])
+                .keyboardShortcut(.upArrow, modifiers: [.command])
 
-                Button("Next Worker") {
-                    store.stepWorker(delta: 1)
+                Button("Next Worker in Project") {
+                    store.stepWorkerInProject(delta: 1)
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.option])
+                .keyboardShortcut(.downArrow, modifiers: [.command])
 
                 Button("Previous Project") {
                     store.stepProject(delta: -1)
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.option, .shift])
+                .keyboardShortcut(.upArrow, modifiers: [.command, .shift])
 
                 Button("Next Project") {
                     store.stepProject(delta: 1)
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.option, .shift])
+                .keyboardShortcut(.downArrow, modifiers: [.command, .shift])
 
                 Button("Compact Active Worker") {
                     if let active = store.activeSessionName {

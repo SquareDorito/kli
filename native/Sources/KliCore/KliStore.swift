@@ -26,6 +26,7 @@ public final class KliStore {
     public let api: KliAPIClient
     private var eventTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
+    private var lastActiveByGroup: [String: String] = [:]
     private let decoder = JSONDecoder()
 
     public init(config: KliServerConfig = .init()) {
@@ -220,19 +221,39 @@ public final class KliStore {
         }
     }
 
-    public func stepProject(delta: Int) {
-        let grouped: [[KliSession]] = projects.compactMap { proj in
-            let list = visibleWorkers.filter {
-                !$0.isSuspended && ($0.projectId == proj.id || ($0.projectId == nil && $0.projectPath == proj.path))
+    public func moveProject(id draggedId: String, onto targetId: String) {
+        guard draggedId != targetId,
+              let fromIdx = projects.firstIndex(where: { $0.id == draggedId }),
+              let toIdx = projects.firstIndex(where: { $0.id == targetId })
+        else { return }
+        var reordered = projects
+        let item = reordered.remove(at: fromIdx)
+        reordered.insert(item, at: toIdx)
+        projects = reordered
+        let ids = reordered.map(\.id)
+        Task {
+            do {
+                try await api.reorderProjects(ids: ids)
+            } catch {
+                lastError = error.localizedDescription
+                await refresh(reconcile: false)
             }
-            return list.isEmpty ? nil : list
         }
-        guard grouped.count > 1 else { return }
-        let currentGroupIdx = grouped.firstIndex { group in
-            group.contains { $0.tmuxName == activeSessionName }
+    }
+
+    public func stepProject(delta: Int) {
+        let groups = liveWorkerGroups()
+        guard groups.count > 1 else { return }
+        let currentGroupIdx = groups.firstIndex { group in
+            group.workers.contains { $0.tmuxName == activeSessionName }
         } ?? 0
-        let nextIdx = (currentGroupIdx + delta + grouped.count) % grouped.count
-        if let first = grouped[nextIdx].first {
+        let nextIdx = (currentGroupIdx + delta + groups.count) % groups.count
+        let targetGroup = groups[nextIdx]
+        if let remembered = lastActiveByGroup[targetGroup.key],
+           targetGroup.workers.contains(where: { $0.tmuxName == remembered })
+        {
+            selectSession(remembered)
+        } else if let first = targetGroup.workers.first {
             selectSession(first.tmuxName)
         }
     }
@@ -251,9 +272,54 @@ public final class KliStore {
             return
         }
         activeSessionName = tmuxName
+        if let selected = sessions.first(where: { $0.tmuxName == tmuxName }) {
+            lastActiveByGroup[groupKey(for: selected)] = tmuxName
+        }
         if status(for: tmuxName) == "blue" {
             Task { try? await api.acknowledgeSession(tmuxName) }
         }
+    }
+
+    private func groupKey(for session: KliSession) -> String {
+        if let match = projects.first(where: {
+            $0.id == session.projectId || (session.projectId == nil && $0.path == session.projectPath)
+        }) {
+            return match.id
+        }
+        return "__standalone__"
+    }
+
+    private func liveWorkerGroups() -> [(key: String, workers: [KliSession])] {
+        var groups: [(key: String, workers: [KliSession])] = []
+        for proj in projects {
+            let list = visibleWorkers.filter {
+                !$0.isSuspended && ($0.projectId == proj.id || ($0.projectId == nil && $0.projectPath == proj.path))
+            }
+            if !list.isEmpty {
+                groups.append((key: proj.id, workers: list))
+            }
+        }
+        let orphans = visibleWorkers.filter { sess in
+            !sess.isSuspended && !projects.contains { p in
+                p.id == sess.projectId || (sess.projectId == nil && p.path == sess.projectPath)
+            }
+        }
+        if !orphans.isEmpty {
+            groups.append((key: "__standalone__", workers: orphans))
+        }
+        return groups
+    }
+
+    public func stepWorkerInProject(delta: Int) {
+        let groups = liveWorkerGroups()
+        guard let currentGroup = groups.first(where: { group in
+            group.workers.contains { $0.tmuxName == activeSessionName }
+        }) ?? groups.first else { return }
+        let workers = currentGroup.workers
+        guard workers.count > 1 else { return }
+        let idx = workers.firstIndex(where: { $0.tmuxName == activeSessionName }) ?? 0
+        let next = (idx + delta + workers.count) % workers.count
+        selectSession(workers[next].tmuxName)
     }
 
     public func stepWorker(delta: Int) {
