@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 import GhosttyTerminal
 
@@ -42,7 +43,8 @@ enum KliTerminalTheme {
     )
 
     static func resolvePreferredFontFamily() -> String {
-        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        let families = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let installed = Set(families)
         let preferred = [
             "Iosevka Nerd Font Mono",
             "Iosevka Nerd Font",
