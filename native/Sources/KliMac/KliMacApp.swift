@@ -41,15 +41,16 @@ struct KliMacApp: App {
                 .keyboardShortcut("n", modifiers: [.command])
 
                 Button("Command Palette") {
-                    store.showCommandPalette = true
+                    store.showCommandPalette.toggle()
                 }
-                .keyboardShortcut("k", modifiers: [.command])
+                .keyboardShortcut("p", modifiers: [.command, .shift])
 
                 Button("Dev Tools") {
                     store.showDevToolsSheet = true
                 }
                 .keyboardShortcut("d", modifiers: [.command])
             }
+            CommandGroup(replacing: .printItem) {}
             CommandMenu("Workers") {
                 Button("Previous Worker") {
                     store.stepWorker(delta: -1)

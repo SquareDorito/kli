@@ -25,6 +25,7 @@ struct WorkspaceView: View {
     @State private var renamingSessionName: String?
     @State private var renameDraft: String = ""
     @State private var restartingSessionName: String?
+    @State private var keyMonitor: Any?
 
     private var isDark: Bool { themeName != "light" }
 
@@ -102,6 +103,20 @@ struct WorkspaceView: View {
         .onAppear {
             KliTerminalTheme.applyFromDefaults()
             syncActiveSurface()
+            installShortcutMonitor()
+        }
+        .onDisappear {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+        }
+        .onChange(of: store.showCommandPalette) { wasOpen, isOpen in
+            if wasOpen && !isOpen {
+                DispatchQueue.main.async {
+                    syncActiveSurface()
+                }
+            }
         }
         .sheet(isPresented: $store.needsAuth) {
             authSheet
@@ -122,6 +137,22 @@ struct WorkspaceView: View {
         .sheet(isPresented: $store.showDevToolsSheet) {
             DevToolsView(store: store)
                 .kliAppTypography()
+        }
+    }
+
+    private func installShortcutMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [store] event in
+            let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if mods == [.command, .shift],
+               event.charactersIgnoringModifiers?.lowercased() == "p"
+            {
+                MainActor.assumeIsolated {
+                    store.showCommandPalette.toggle()
+                }
+                return nil
+            }
+            return event
         }
     }
 
@@ -281,7 +312,7 @@ struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .help("Command Palette (⌘K)")
+                .help("Command Palette (⌘⇧P)")
             }
             ToolbarItem(placement: .automatic) {
                 Button {

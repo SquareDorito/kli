@@ -150,6 +150,10 @@ enum KliTerminalTheme {
             builder.withCustom("copy-on-select", "clipboard")
             builder.withCustom("scrollback-limit", "25000000")
             builder.withCustom("keybind", "shift+enter=text:\\x1b\\r")
+            // Unbind Ghostty defaults that belong to KliMac app shortcuts
+            builder.withCustom("keybind", "super+shift+p=unbind")
+            builder.withCustom("keybind", "super+n=unbind")
+            builder.withCustom("keybind", "super+d=unbind")
         }
 
         let controller = TerminalController.shared
