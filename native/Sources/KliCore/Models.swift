@@ -128,6 +128,7 @@ public struct KliEventEnvelope: Codable, Sendable {
     public let summary: String?
     public let contextPct: Double?
     public let thresholdPct: Int?
+    public let event: KliGithubCiEvent?
 }
 
 public struct KliCreateSessionRequest: Codable, Sendable {

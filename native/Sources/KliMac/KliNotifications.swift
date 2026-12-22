@@ -28,7 +28,8 @@ final class KliNotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let enabled = UserDefaults.standard.object(forKey: "kli-notifications-enabled") as? Bool ?? true
         guard enabled else { return }
 
-        let key = "\(ev.type)-\(ev.tmuxName ?? "global")"
+        let targetTmuxName = ev.tmuxName ?? ev.event?.tmuxName
+        let key = "\(ev.type)-\(targetTmuxName ?? "global")"
         if let prev = lastNotifiedAt[key], Date().timeIntervalSince(prev) < 20 {
             return
         }
@@ -39,18 +40,23 @@ final class KliNotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
         switch ev.type {
         case "session-attention":
-            title = "Worker needs input: \(ev.label ?? ev.tmuxName ?? "Worker")"
+            title = "Worker needs input: \(ev.label ?? targetTmuxName ?? "Worker")"
             body = ev.snippet ?? "Waiting for your response"
         case "github-ci-event":
-            title = ev.title ?? "GitHub CI Update"
-            body = ev.summary ?? ev.message ?? ev.projectName ?? ""
+            let ciEv = ev.event
+            let stateWord = ciEv?.ciState == "failing"
+                ? "Failed"
+                : (ciEv?.ciState == "passing" ? "Passed" : "Update")
+            let ref = ciEv?.prNumber.map { "PR #\($0)" } ?? ciEv?.branch ?? ""
+            title = ev.title ?? "GitHub CI \(stateWord)\(ref.isEmpty ? "" : " · \(ref)")"
+            body = ev.summary ?? ev.message ?? ciEv?.workerLabel ?? ev.projectName ?? ""
         case "dev-server-error":
             title = "Dev Server Error\(ev.projectName.map { " — \($0)" } ?? "")"
             body = ev.summary ?? ev.message ?? "Check dev server logs"
         case "autocompact-fired":
             let pct = ev.contextPct.map { "\(Int($0))%" } ?? ""
             title = "Auto-Compact Triggered"
-            body = "\(ev.label ?? ev.tmuxName ?? "Worker") compacted \(pct)"
+            body = "\(ev.label ?? targetTmuxName ?? "Worker") compacted \(pct)"
         default:
             return
         }
@@ -60,7 +66,7 @@ final class KliNotificationManager: NSObject, UNUserNotificationCenterDelegate {
             content.title = title
             content.body = body
             content.sound = .default
-            if let tmux = ev.tmuxName {
+            if let tmux = targetTmuxName {
                 content.userInfo = ["tmuxName": tmux]
             }
             let req = UNNotificationRequest(
@@ -85,6 +91,7 @@ final class KliNotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let tmuxName = response.notification.request.content.userInfo["tmuxName"] as? String
         Task { @MainActor in
             NSApplication.shared.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
             if let tmuxName {
                 self.onSelectSession?(tmuxName)
             }

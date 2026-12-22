@@ -1262,9 +1262,12 @@ githubMonitor.on('updated', (state) => {
 });
 
 githubMonitor.on('ci-event', (payload) => {
+  const ev = payload.event || null;
   broadcastEvent({
     type: 'github-ci-event',
-    event: payload.event,
+    tmuxName: ev?.tmuxName || null,
+    label: ev?.workerLabel || null,
+    event: ev,
     state: payload.state,
   });
 });
