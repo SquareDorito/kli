@@ -126,28 +126,57 @@ struct CommandPaletteView: View {
             )
         )
         if let active = store.activeSession {
-            items.append(
-                CommandPaletteItem(
-                    id: "act-compact",
-                    title: "Compact Active Worker",
-                    subtitle: "Send /compact to \(active.label)",
-                    icon: "arrow.down.right.and.arrow.up.left",
-                    badge: "⌘⇧C",
-                    action: {
-                        store.compactSession(active.tmuxName)
-                        dismiss()
-                    }
+            if active.isSuspended {
+                items.append(
+                    CommandPaletteItem(
+                        id: "act-restart-active",
+                        title: "Restart / Wake Active Worker",
+                        subtitle: "Resume sleeping worker \(active.label)",
+                        icon: "arrow.triangle.2.circlepath",
+                        badge: nil,
+                        action: {
+                            store.restartSession(active.tmuxName)
+                            dismiss()
+                        }
+                    )
                 )
-            )
+            } else {
+                items.append(
+                    CommandPaletteItem(
+                        id: "act-compact",
+                        title: "Compact Active Worker",
+                        subtitle: "Send /compact to \(active.label)",
+                        icon: "arrow.down.right.and.arrow.up.left",
+                        badge: "⌘⇧C",
+                        action: {
+                            store.compactSession(active.tmuxName)
+                            dismiss()
+                        }
+                    )
+                )
+                items.append(
+                    CommandPaletteItem(
+                        id: "act-sleep-active",
+                        title: "Sleep Active Worker",
+                        subtitle: "Suspend \(active.label) to save memory",
+                        icon: "moon",
+                        badge: nil,
+                        action: {
+                            store.suspendSession(active.tmuxName)
+                            dismiss()
+                        }
+                    )
+                )
+            }
             items.append(
                 CommandPaletteItem(
-                    id: "act-sleep-active",
-                    title: "Sleep Active Worker",
-                    subtitle: "Suspend \(active.label) to save memory",
-                    icon: "moon",
-                    badge: nil,
+                    id: "act-kill-active",
+                    title: "Kill Active Worker",
+                    subtitle: "Close and remove \(active.label)",
+                    icon: "xmark.circle",
+                    badge: "⌘W",
                     action: {
-                        store.suspendSession(active.tmuxName)
+                        store.killSession(active.tmuxName)
                         dismiss()
                     }
                 )

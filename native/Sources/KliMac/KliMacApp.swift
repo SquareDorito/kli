@@ -94,6 +94,13 @@ struct KliMacApp: App {
                 }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
 
+                Button("Kill Active Worker") {
+                    if let active = store.activeSessionName {
+                        store.killSession(active)
+                    }
+                }
+                .keyboardShortcut("w", modifiers: [.command])
+
                 Button("Sleep All Idle Workers") {
                     store.suspendIdleSessions()
                 }

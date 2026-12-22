@@ -404,23 +404,12 @@ public final class KliStore {
     }
 
     public func selectSession(_ tmuxName: String) {
-        if let target = sessions.first(where: { $0.tmuxName == tmuxName }), target.isSuspended {
-            Task {
-                do {
-                    try await api.wakeSession(tmuxName)
-                    await refresh(reconcile: false)
-                    activeSessionName = tmuxName
-                } catch {
-                    lastError = error.localizedDescription
-                }
-            }
-            return
-        }
         activeSessionName = tmuxName
-        if let selected = sessions.first(where: { $0.tmuxName == tmuxName }) {
+        let selected = sessions.first(where: { $0.tmuxName == tmuxName })
+        if let selected {
             lastActiveByGroup[groupKey(for: selected)] = tmuxName
         }
-        if status(for: tmuxName) == "blue" {
+        if selected?.isSuspended != true, status(for: tmuxName) == "blue" {
             Task { try? await api.acknowledgeSession(tmuxName) }
         }
     }
@@ -531,8 +520,13 @@ public final class KliStore {
     }
 
     public func restartSessionAsync(_ tmuxName: String) async {
+        let isSuspended = sessions.first(where: { $0.tmuxName == tmuxName })?.isSuspended ?? false
         do {
-            try await api.restartSession(tmuxName)
+            if isSuspended {
+                try await api.wakeSession(tmuxName)
+            } else {
+                try await api.restartSession(tmuxName)
+            }
             await refresh(reconcile: false)
             sessionReloadGeneration &+= 1
         } catch {

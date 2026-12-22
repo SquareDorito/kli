@@ -32,6 +32,7 @@ struct WorkspaceView: View {
     @State private var restartingLocalServer: Bool = false
     @State private var dragTargetProjectId: String?
     @State private var dragTargetWorkerName: String?
+    @State private var hoveredWorkerName: String?
     @State private var promptDraft: String = ""
     @State private var isTerminalDropTargeted: Bool = false
     @State private var mediaToast: String?
@@ -257,6 +258,16 @@ struct WorkspaceView: View {
                     return nil
                 }
 
+                if mods == [.command], key == "w" {
+                    let killed = MainActor.assumeIsolated { () -> Bool in
+                        guard let active = store.activeSessionName else { return false }
+                        pool.evict(active)
+                        store.killSession(active)
+                        return true
+                    }
+                    if killed { return nil }
+                }
+
                 // Shift+Enter (36 = Return, 76 = Keypad Enter) -> send ESC+CR (\x1b\r) for newline in agy & codex
                 if (event.keyCode == 36 || event.keyCode == 76), mods == [.shift] {
                     let handled = MainActor.assumeIsolated { () -> Bool in
@@ -328,6 +339,11 @@ struct WorkspaceView: View {
         guard restartingSessionName != active.tmuxName else { return }
         guard (active.backend ?? "tmux") == "tmux" else { return }
         pool.activate(session: active, fontSize: Float(fontSize))
+    }
+
+    private func killWorker(_ tmuxName: String) {
+        pool.evict(tmuxName)
+        store.killSession(tmuxName)
     }
 
     private func restartWorker(_ tmuxName: String) {
@@ -678,6 +694,20 @@ struct WorkspaceView: View {
                     .font(typo.micro)
                     .foregroundStyle(accentCyan)
                 }
+
+                if hoveredWorkerName == sess.tmuxName {
+                    Button {
+                        killWorker(sess.tmuxName)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Kill worker (⌘W)")
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -687,6 +717,13 @@ struct WorkspaceView: View {
                     : nil
             )
             .contentShape(Rectangle())
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredWorkerName = sess.tmuxName
+            } else if hoveredWorkerName == sess.tmuxName {
+                hoveredWorkerName = nil
+            }
         }
         .onTapGesture {
             store.selectSession(sess.tmuxName)
@@ -726,14 +763,13 @@ struct WorkspaceView: View {
             if !sess.isSuspended {
                 Button("Compact (/compact)") { store.compactSession(sess.tmuxName) }
                 Button("Sleep Worker") { store.suspendSession(sess.tmuxName) }
-                Button("Restart Worker") {
-                    restartWorker(sess.tmuxName)
-                }
+            }
+            Button(sess.isSuspended ? "Restart / Wake Worker" : "Restart Worker") {
+                restartWorker(sess.tmuxName)
             }
             Divider()
             Button("Kill Worker", role: .destructive) {
-                pool.evict(sess.tmuxName)
-                store.killSession(sess.tmuxName)
+                killWorker(sess.tmuxName)
             }
         }
     }
@@ -765,12 +801,19 @@ struct WorkspaceView: View {
 
             if let active = store.activeSession {
                 HStack(spacing: 8) {
-                    let activeSt = store.status(for: active.tmuxName)
-                    Circle()
-                        .fill(statusColor(activeSt))
-                        .frame(width: 9, height: 9)
-                        .shadow(color: activeSt == "red" || activeSt == "green" || activeSt == "blue" ? statusColor(activeSt).opacity(0.55) : .clear, radius: 3)
-                        .help(statusHelp(activeSt))
+                    if active.isSuspended {
+                        Image(systemName: "moon.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .help("Sleeping (click Restart to wake)")
+                    } else {
+                        let activeSt = store.status(for: active.tmuxName)
+                        Circle()
+                            .fill(statusColor(activeSt))
+                            .frame(width: 9, height: 9)
+                            .shadow(color: activeSt == "red" || activeSt == "green" || activeSt == "blue" ? statusColor(activeSt).opacity(0.55) : .clear, radius: 3)
+                            .help(statusHelp(activeSt))
+                    }
 
                     if renamingSessionName == active.tmuxName {
                         TextField("Worker name", text: $renameDraft)
@@ -911,7 +954,7 @@ struct WorkspaceView: View {
                 bgTerminal
 
                 ForEach(pool.entries, id: \.instanceId) { entry in
-                    let isVisible = entry.id == store.activeSessionName
+                    let isVisible = entry.id == store.activeSessionName && !(store.activeSession?.isSuspended ?? false)
                     TerminalSurfaceView(context: entry.state)
                         .padding(.horizontal, paddingX)
                         .padding(.vertical, paddingY)
@@ -925,6 +968,27 @@ struct WorkspaceView: View {
                         Text("Restarting \(active.label)…")
                             .font(typo.subheadline)
                             .foregroundStyle(.secondary)
+                    }
+                } else if let active = store.activeSession, active.isSuspended {
+                    VStack(spacing: 10) {
+                        Image(systemName: "moon.zzz.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text("\(active.label) is sleeping")
+                            .font(typo.headline)
+                        Text("Paused to save memory. Restart explicitly to resume.")
+                            .font(typo.subheadline)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button("Restart Worker") {
+                                restartWorker(active.tmuxName)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Kill Worker", role: .destructive) {
+                                killWorker(active.tmuxName)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                 } else if let active = store.activeSession, (active.backend ?? "tmux") == "rex" {
                     VStack(spacing: 10) {
