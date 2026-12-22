@@ -14,7 +14,17 @@ public final class KliStore {
     public private(set) var portsBySession: [String: [KliPortEntry]] = [:]
     public private(set) var serverURL: URL
     public private(set) var serverUnreachable: Bool = false
-    public var activeSessionName: String?
+    private static let activeSessionDefaultsKey = "kli-active-session"
+
+    public var activeSessionName: String? {
+        didSet {
+            if let activeSessionName, !activeSessionName.isEmpty {
+                UserDefaults.standard.set(activeSessionName, forKey: Self.activeSessionDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.activeSessionDefaultsKey)
+            }
+        }
+    }
     public private(set) var sessionReloadGeneration: Int = 0
     public var showNewWorkerSheet: Bool = false
     public var newWorkerProjectId: String?
@@ -37,6 +47,7 @@ public final class KliStore {
     public init(config: KliServerConfig = .init()) {
         self.serverURL = config.baseURL
         self.api = KliAPIClient(config: config)
+        self.activeSessionName = UserDefaults.standard.string(forKey: Self.activeSessionDefaultsKey)
     }
 
     public var visibleWorkers: [KliSession] {
