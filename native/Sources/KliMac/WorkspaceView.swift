@@ -222,7 +222,11 @@ struct WorkspaceView: View {
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
             let key = event.charactersIgnoringModifiers?.lowercased()
 
-            // Global KliMac modal toggles (work even when cursor is inside Ghostty terminal)
+            // Global KliMac shortcuts (work even when cursor is inside Ghostty terminal)
+            if mods == [.command], key == "q" {
+                MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+                return nil
+            }
             if mods == [.command, .shift], key == "p" {
                 MainActor.assumeIsolated { store.showCommandPalette.toggle() }
                 return nil
