@@ -438,6 +438,7 @@ struct WorkspaceView: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Add Project"
         panel.message = "Choose a local folder to add to KLI"
