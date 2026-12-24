@@ -66,7 +66,9 @@ public struct KliCodexUsage: Codable, Sendable, Equatable {
     public let contextTokens: Int?
     public let contextWindowTokens: Int?
     public let fiveHour: Double?
+    public let fiveHourResetInMs: Double?
     public let weekly: Double?
+    public let weeklyResetInMs: Double?
 }
 
 public struct KliSessionUsage: Codable, Sendable, Equatable {

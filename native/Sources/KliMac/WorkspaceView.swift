@@ -36,6 +36,7 @@ struct WorkspaceView: View {
     @State private var hoveredWorkerName: String?
     @State private var hoveredProjectId: String?
     @State private var projectPendingClose: KliProject?
+    @State private var workerPendingKill: KliSession?
     @State private var promptDraft: String = ""
     @State private var isTerminalDropTargeted: Bool = false
     @State private var mediaToast: String?
@@ -80,6 +81,7 @@ struct WorkspaceView: View {
         } detail: {
             terminalStage
         }
+        .navigationTitle("")
         .preferredColorScheme(isDark ? .dark : .light)
         .tint(accentCyan)
         .onChange(of: store.activeSessionName) { _, _ in
@@ -214,6 +216,24 @@ struct WorkspaceView: View {
                     : "This will close the project and terminate all \(count) workers in it."
             )
         }
+        .alert(
+            workerPendingKill.map { "Kill active worker \"\($0.label)\"?" } ?? "Kill Worker?",
+            isPresented: Binding(
+                get: { workerPendingKill != nil },
+                set: { if !$0 { workerPendingKill = nil } }
+            ),
+            presenting: workerPendingKill
+        ) { sess in
+            Button("Kill Worker", role: .destructive) {
+                killWorker(sess.tmuxName)
+                workerPendingKill = nil
+            }
+            Button("Cancel", role: .cancel) {
+                workerPendingKill = nil
+            }
+        } message: { _ in
+            Text("This worker is currently running. Killing it will stop in-progress work.")
+        }
     }
 
     private func refocusTerminalSoon() {
@@ -289,13 +309,17 @@ struct WorkspaceView: View {
                 }
 
                 if mods == [.command], key == "w" {
-                    let killed = MainActor.assumeIsolated { () -> Bool in
-                        guard let active = store.activeSessionName else { return false }
-                        pool.evict(active)
-                        store.killSession(active)
+                    let handled = MainActor.assumeIsolated { () -> Bool in
+                        guard let active = store.activeSession else { return false }
+                        if !active.isSuspended && store.status(for: active.tmuxName) == "green" {
+                            workerPendingKill = active
+                        } else {
+                            pool.evict(active.tmuxName)
+                            store.killSession(active.tmuxName)
+                        }
                         return true
                     }
-                    if killed { return nil }
+                    if handled { return nil }
                 }
 
                 // Shift+Enter (36 = Return, 76 = Keypad Enter) -> send ESC+CR (\x1b\r) for newline in agy & codex
@@ -552,6 +576,16 @@ struct WorkspaceView: View {
         }
         .background(bgSidebar)
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 12) {
+                    Text("KLI")
+                        .font(typo.font(delta: 0.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.92))
+
+                    topBarUsageIndicators
+                }
+                .padding(.trailing, 6)
+            }
             ToolbarItem(placement: .automatic) {
                 Menu {
                     Button("New Worker (⌘N)") { store.showNewWorkerSheet = true }
@@ -687,6 +721,14 @@ struct WorkspaceView: View {
         )
     }
 
+    private func projectCiState(_ workers: [KliSession]) -> String? {
+        let states = workers.compactMap { store.githubStatus?.workers?[$0.tmuxName]?.github?.ciState }
+        if states.contains("failing") { return "failing" }
+        if states.contains("pending") { return "pending" }
+        if states.contains("passing") { return "passing" }
+        return nil
+    }
+
     private func projectHeader(
         _ project: KliProject,
         workers: [KliSession],
@@ -695,6 +737,9 @@ struct WorkspaceView: View {
     ) -> some View {
         let isProjectHovered = hoveredProjectId == project.id
         let folderColor = projectAccentColor(project.color)
+        let aggStatus = store.aggregateStatus(forProject: project)
+        let ciState = projectCiState(workers)
+        let dirtyCount = project.dirtyCount ?? 0
         let bgOpacity: Double = isProjectHovered
             ? (isDark ? 0.07 : 0.05)
             : (isDark ? 0.03 : 0.025)
@@ -725,13 +770,20 @@ struct WorkspaceView: View {
                 }
 
             if isCollapsed && !workers.isEmpty {
-                Text("\(workers.count)")
-                    .font(typo.micro)
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 0.5)
-                    .background(Color.primary.opacity(isDark ? 0.08 : 0.06))
-                    .clipShape(Capsule())
+                HStack(spacing: 3) {
+                    if aggStatus != "grey" {
+                        Circle()
+                            .fill(statusColor(aggStatus))
+                            .frame(width: 5.5, height: 5.5)
+                    }
+                    Text("\(workers.count)")
+                        .font(typo.micro)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 0.5)
+                .background(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                .clipShape(Capsule())
             }
 
             Spacer(minLength: 4)
@@ -748,12 +800,44 @@ struct WorkspaceView: View {
                 .help("Open http://localhost:\(port)")
             }
 
+            if let ci = ciState {
+                Circle()
+                    .fill(
+                        ci == "passing"
+                            ? Color(red: 0.37, green: 0.84, blue: 0.53)
+                            : (ci == "failing" ? Color(red: 1.0, green: 0.37, blue: 0.37) : Color.orange)
+                    )
+                    .frame(width: 6, height: 6)
+                    .help("CI: \(ci)")
+            }
+
+            if dirtyCount > 0 {
+                Text("*\(dirtyCount)")
+                    .font(typo.micro)
+                    .foregroundStyle(.orange.opacity(0.85))
+                    .help("\(dirtyCount) uncommitted change\(dirtyCount == 1 ? "" : "s")")
+            }
+
             if let branch = project.branch, !branch.isEmpty {
                 Text(branch)
                     .font(typo.mono(delta: -3.0))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
+
+            Button {
+                store.openNewWorker(projectId: project.id)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .opacity(isProjectHovered ? 0.85 : 0)
+            .allowsHitTesting(isProjectHovered)
+            .help("New worker in \(project.displayName)")
 
             Button {
                 requestCloseProject(project)
@@ -1395,6 +1479,99 @@ struct WorkspaceView: View {
         }
         .padding(20)
         .frame(width: 340)
+    }
+
+    private var topBarUsageIndicators: some View {
+        let agy5h = store.usage?.fiveHour
+        let agyW = store.usage?.weekly
+        let codex = store.latestCodexUsage
+
+        return HStack(spacing: 10) {
+            usageProviderPill(
+                label: "agy",
+                fiveHourPct: agy5h?.pct,
+                weeklyPct: agyW?.pct,
+                fiveHourReset: agy5h?.resetText ?? formatResetMs(agy5h?.resetInMs),
+                weeklyReset: agyW?.resetText ?? formatResetMs(agyW?.resetInMs)
+            )
+
+            if codex != nil {
+                usageProviderPill(
+                    label: "codex",
+                    fiveHourPct: codex?.fiveHour,
+                    weeklyPct: codex?.weekly,
+                    fiveHourReset: formatResetMs(codex?.fiveHourResetInMs),
+                    weeklyReset: formatResetMs(codex?.weeklyResetInMs)
+                )
+            }
+        }
+    }
+
+    private func usageProviderPill(
+        label: String,
+        fiveHourPct: Double?,
+        weeklyPct: Double?,
+        fiveHourReset: String?,
+        weeklyReset: String?
+    ) -> some View {
+        let tip5 = fiveHourPct.map { "5h: \(Int($0.rounded()))%\(fiveHourReset.map { " (resets \($0))" } ?? "")" } ?? "5h: —"
+        let tipW = weeklyPct.map { "Weekly: \(Int($0.rounded()))%\(weeklyReset.map { " (resets \($0))" } ?? "")" } ?? "Weekly: —"
+
+        return HStack(spacing: 5) {
+            Text(label)
+                .font(typo.micro)
+                .foregroundStyle(.secondary)
+            usageRing(pct: fiveHourPct, caption: "5h")
+            usageRing(pct: weeklyPct, caption: "7d")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.primary.opacity(isDark ? 0.06 : 0.04))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(borderSubtle.opacity(0.6), lineWidth: 0.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .help("\(label.uppercased()) quota — \(tip5) · \(tipW)")
+    }
+
+    private func usageRing(pct: Double?, caption: String) -> some View {
+        let clamped = max(0, min(100, pct ?? 0))
+        let ringColor: Color = {
+            if pct == nil { return Color.secondary.opacity(0.3) }
+            if clamped >= 85 { return Color(red: 1.0, green: 0.37, blue: 0.37) }
+            if clamped >= 65 { return Color.orange }
+            return Color(red: 0.25, green: 0.80, blue: 0.55)
+        }()
+
+        return HStack(spacing: 3) {
+            ZStack {
+                Circle()
+                    .stroke(Color.primary.opacity(isDark ? 0.14 : 0.10), lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: pct == nil ? 0 : CGFloat(clamped / 100.0))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 12, height: 12)
+
+            Text(pct.map { "\(Int($0.rounded()))%" } ?? "—")
+                .font(typo.mono(delta: -3.5))
+                .foregroundStyle(.secondary)
+        }
+        .help("\(caption): \(pct.map { "\(Int($0.rounded()))%" } ?? "Unavailable")")
+    }
+
+    private func formatResetMs(_ ms: Double?) -> String? {
+        guard let ms, ms > 0 else { return nil }
+        let totalMin = Int((ms / 60_000).rounded())
+        if totalMin < 60 { return "\(totalMin)m" }
+        let hours = totalMin / 60
+        let mins = totalMin % 60
+        if hours < 24 { return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h" }
+        let days = hours / 24
+        let remH = hours % 24
+        return remH > 0 ? "\(days)d \(remH)h" : "\(days)d"
     }
 
     private func projectAccentColor(_ hex: String?) -> Color {

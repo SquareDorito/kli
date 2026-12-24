@@ -15,6 +15,7 @@ public final class KliStore {
     public private(set) var serverURL: URL
     public private(set) var serverUnreachable: Bool = false
     private static let activeSessionDefaultsKey = "kli-active-session"
+    private static let lastActiveByGroupDefaultsKey = "kli-last-active-by-group"
 
     public var activeSessionName: String? {
         didSet {
@@ -48,6 +49,9 @@ public final class KliStore {
         self.serverURL = config.baseURL
         self.api = KliAPIClient(config: config)
         self.activeSessionName = UserDefaults.standard.string(forKey: Self.activeSessionDefaultsKey)
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.lastActiveByGroupDefaultsKey) as? [String: String] {
+            self.lastActiveByGroup = saved
+        }
     }
 
     public var visibleWorkers: [KliSession] {
@@ -100,6 +104,28 @@ public final class KliStore {
         if liveStatuses.contains("green") { return "green" }
         if liveStatuses.contains("bg") { return "bg" }
         return "grey"
+    }
+
+    public func aggregateStatus(forProject project: KliProject) -> String {
+        let liveStatuses = visibleWorkers
+            .filter {
+                !$0.isSuspended
+                    && ($0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path))
+            }
+            .map { status(for: $0.tmuxName) }
+        if liveStatuses.contains("red") { return "red" }
+        if liveStatuses.contains("blue") { return "blue" }
+        if liveStatuses.contains("green") { return "green" }
+        if liveStatuses.contains("bg") { return "bg" }
+        return "grey"
+    }
+
+    /// Account-level Codex 5h/weekly quota from whichever Codex session reported usage most recently.
+    public var latestCodexUsage: KliCodexUsage? {
+        guard let sessionsMap = usage?.sessions else { return nil }
+        return sessionsMap.values
+            .compactMap(\.codexUsage)
+            .first(where: { $0.fiveHour != nil || $0.weekly != nil })
     }
 
     public func configure(baseURL: URL, authToken: String?) {
@@ -419,6 +445,7 @@ public final class KliStore {
         let selected = sessions.first(where: { $0.tmuxName == tmuxName })
         if let selected {
             lastActiveByGroup[groupKey(for: selected)] = tmuxName
+            UserDefaults.standard.set(lastActiveByGroup, forKey: Self.lastActiveByGroupDefaultsKey)
         }
         if selected?.isSuspended != true, status(for: tmuxName) == "blue" {
             Task { try? await api.acknowledgeSession(tmuxName) }
