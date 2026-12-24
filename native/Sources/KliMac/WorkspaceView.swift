@@ -217,22 +217,26 @@ struct WorkspaceView: View {
             )
         }
         .alert(
-            workerPendingKill.map { "Kill active worker \"\($0.label)\"?" } ?? "Kill Worker?",
+            workerPendingKill.map { "Close worker \"\($0.label)\"?" } ?? "Close Worker?",
             isPresented: Binding(
                 get: { workerPendingKill != nil },
                 set: { if !$0 { workerPendingKill = nil } }
             ),
             presenting: workerPendingKill
         ) { sess in
-            Button("Kill Worker", role: .destructive) {
+            Button("Close Worker", role: .destructive) {
                 killWorker(sess.tmuxName)
                 workerPendingKill = nil
             }
             Button("Cancel", role: .cancel) {
                 workerPendingKill = nil
             }
-        } message: { _ in
-            Text("This worker is currently running. Killing it will stop in-progress work.")
+        } message: { sess in
+            if !sess.isSuspended && store.status(for: sess.tmuxName) == "green" {
+                Text("This worker is currently running. Closing it will stop in-progress work.")
+            } else {
+                Text("This will terminate the worker session.")
+            }
         }
     }
 
@@ -311,12 +315,7 @@ struct WorkspaceView: View {
                 if mods == [.command], key == "w" {
                     let handled = MainActor.assumeIsolated { () -> Bool in
                         guard let active = store.activeSession else { return false }
-                        if !active.isSuspended && store.status(for: active.tmuxName) == "green" {
-                            workerPendingKill = active
-                        } else {
-                            pool.evict(active.tmuxName)
-                            store.killSession(active.tmuxName)
-                        }
+                        workerPendingKill = active
                         return true
                     }
                     if handled { return nil }
@@ -579,12 +578,14 @@ struct WorkspaceView: View {
             ToolbarItem(placement: .navigation) {
                 HStack(spacing: 12) {
                     Text("KLI")
-                        .font(typo.font(delta: 0.5, weight: .semibold))
+                        .font(typo.font(delta: 1.0, weight: .semibold))
                         .foregroundStyle(.primary.opacity(0.92))
+                        .fixedSize()
 
                     topBarUsageIndicators
                 }
-                .padding(.trailing, 6)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 8)
             }
             ToolbarItem(placement: .automatic) {
                 Menu {
@@ -1517,21 +1518,26 @@ struct WorkspaceView: View {
         let tip5 = fiveHourPct.map { "5h: \(Int($0.rounded()))%\(fiveHourReset.map { " (resets \($0))" } ?? "")" } ?? "5h: —"
         let tipW = weeklyPct.map { "Weekly: \(Int($0.rounded()))%\(weeklyReset.map { " (resets \($0))" } ?? "")" } ?? "Weekly: —"
 
-        return HStack(spacing: 5) {
+        return HStack(spacing: 8) {
             Text(label)
-                .font(typo.micro)
-                .foregroundStyle(.secondary)
+                .font(typo.font(delta: -2.0, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.8))
+                .fixedSize()
             usageRing(pct: fiveHourPct, caption: "5h")
+            Rectangle()
+                .fill(borderSubtle.opacity(0.9))
+                .frame(width: 1, height: 12)
             usageRing(pct: weeklyPct, caption: "7d")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(isDark ? 0.06 : 0.04))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(Color.primary.opacity(isDark ? 0.06 : 0.045))
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(borderSubtle.opacity(0.6), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(borderSubtle.opacity(0.75), lineWidth: 0.75)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .fixedSize(horizontal: true, vertical: false)
         .help("\(label.uppercased()) quota — \(tip5) · \(tipW)")
     }
 
@@ -1544,21 +1550,28 @@ struct WorkspaceView: View {
             return Color(red: 0.25, green: 0.80, blue: 0.55)
         }()
 
-        return HStack(spacing: 3) {
+        return HStack(spacing: 4) {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(isDark ? 0.14 : 0.10), lineWidth: 2)
+                    .stroke(Color.primary.opacity(isDark ? 0.14 : 0.10), lineWidth: 2.5)
                 Circle()
                     .trim(from: 0, to: pct == nil ? 0 : CGFloat(clamped / 100.0))
-                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            .frame(width: 12, height: 12)
+            .frame(width: 15, height: 15)
+
+            Text(caption)
+                .font(typo.font(delta: -2.5, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .fixedSize()
 
             Text(pct.map { "\(Int($0.rounded()))%" } ?? "—")
-                .font(typo.mono(delta: -3.5))
-                .foregroundStyle(.secondary)
+                .font(typo.mono(delta: -1.5))
+                .foregroundStyle(.primary.opacity(0.88))
+                .fixedSize()
         }
+        .fixedSize()
         .help("\(caption): \(pct.map { "\(Int($0.rounded()))%" } ?? "Unavailable")")
     }
 
