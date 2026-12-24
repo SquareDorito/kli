@@ -32,7 +32,10 @@ struct WorkspaceView: View {
     @State private var restartingLocalServer: Bool = false
     @State private var dragTargetProjectId: String?
     @State private var dragTargetWorkerName: String?
+    @State private var draggingPayload: String?
     @State private var hoveredWorkerName: String?
+    @State private var hoveredProjectId: String?
+    @State private var projectPendingClose: KliProject?
     @State private var promptDraft: String = ""
     @State private var isTerminalDropTargeted: Bool = false
     @State private var mediaToast: String?
@@ -187,6 +190,29 @@ struct WorkspaceView: View {
         .sheet(item: $editingAliasProject) { proj in
             projectAliasSheet(for: proj)
                 .kliAppTypography()
+        }
+        .alert(
+            projectPendingClose.map { "Close \"\($0.displayName)\"?" } ?? "Close Project?",
+            isPresented: Binding(
+                get: { projectPendingClose != nil },
+                set: { if !$0 { projectPendingClose = nil } }
+            ),
+            presenting: projectPendingClose
+        ) { project in
+            Button("Close Project & Workers", role: .destructive) {
+                closeProject(project)
+                projectPendingClose = nil
+            }
+            Button("Cancel", role: .cancel) {
+                projectPendingClose = nil
+            }
+        } message: { project in
+            let count = workersForProject(project).count
+            Text(
+                count == 1
+                    ? "This will close the project and terminate its 1 worker."
+                    : "This will close the project and terminate all \(count) workers in it."
+            )
         }
     }
 
@@ -345,6 +371,27 @@ struct WorkspaceView: View {
         pool.activate(session: active, fontSize: Float(fontSize))
     }
 
+    private func workersForProject(_ project: KliProject) -> [KliSession] {
+        store.visibleWorkers.filter {
+            $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
+        }
+    }
+
+    private func requestCloseProject(_ project: KliProject) {
+        if workersForProject(project).isEmpty {
+            closeProject(project)
+        } else {
+            projectPendingClose = project
+        }
+    }
+
+    private func closeProject(_ project: KliProject) {
+        for w in workersForProject(project) {
+            pool.evict(w.tmuxName)
+        }
+        store.removeProject(id: project.id)
+    }
+
     private func killWorker(_ tmuxName: String) {
         pool.evict(tmuxName)
         store.killSession(tmuxName)
@@ -393,6 +440,7 @@ struct WorkspaceView: View {
     private func handleSidebarDrop(payload: String, targetProjectId: String?, targetWorkerName: String?) -> Bool {
         dragTargetProjectId = nil
         dragTargetWorkerName = nil
+        draggingPayload = nil
 
         if payload.hasPrefix("project:") {
             let draggedProjectId = String(payload.dropFirst("project:".count))
@@ -409,13 +457,75 @@ struct WorkspaceView: View {
         return false
     }
 
+    private struct SidebarDropDelegate: DropDelegate {
+        let targetProjectId: String?
+        let targetWorkerName: String?
+        @Binding var draggingPayload: String?
+        @Binding var dragTargetProjectId: String?
+        @Binding var dragTargetWorkerName: String?
+        let onDropPayload: (String, String?, String?) -> Bool
+
+        func validateDrop(info: DropInfo) -> Bool {
+            draggingPayload != nil || info.hasItemsConforming(to: [.plainText, .text])
+        }
+
+        func dropEntered(info: DropInfo) {
+            if let payload = draggingPayload {
+                if payload.hasPrefix("project:"), let pid = targetProjectId {
+                    if payload != "project:\(pid)" {
+                        dragTargetProjectId = pid
+                    }
+                    dragTargetWorkerName = nil
+                } else if payload.hasPrefix("worker:"), let wname = targetWorkerName {
+                    if payload != "worker:\(wname)" {
+                        dragTargetWorkerName = wname
+                    }
+                    dragTargetProjectId = nil
+                }
+            } else if let pid = targetProjectId {
+                dragTargetProjectId = pid
+            } else if let wname = targetWorkerName {
+                dragTargetWorkerName = wname
+            }
+        }
+
+        func dropExited(info: DropInfo) {
+            if let pid = targetProjectId, dragTargetProjectId == pid {
+                dragTargetProjectId = nil
+            }
+            if let wname = targetWorkerName, dragTargetWorkerName == wname {
+                dragTargetWorkerName = nil
+            }
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            DropProposal(operation: .move)
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            if let payload = draggingPayload {
+                return onDropPayload(payload, targetProjectId, targetWorkerName)
+            }
+            guard let provider = info.itemProviders(for: [.plainText, .text]).first else {
+                dragTargetProjectId = nil
+                dragTargetWorkerName = nil
+                return false
+            }
+            provider.loadObject(ofClass: NSString.self) { object, _ in
+                guard let str = object as? String else { return }
+                Task { @MainActor in
+                    _ = onDropPayload(str, targetProjectId, targetWorkerName)
+                }
+            }
+            return true
+        }
+    }
+
     private var sidebar: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(store.projects) { project in
-                    let workers = store.visibleWorkers.filter {
-                        $0.projectId == project.id || ($0.projectId == nil && $0.projectPath == project.path)
-                    }
+                    let workers = workersForProject(project)
                     let isCollapsed = collapsedProjects.contains(project.id)
                     let projectPorts = store.ports(forProject: project)
 
@@ -471,11 +581,36 @@ struct WorkspaceView: View {
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                             }
+
+                            if hoveredProjectId == project.id {
+                                Button {
+                                    requestCloseProject(project)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16, height: 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Close project & all its workers")
+                            }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .contentShape(Rectangle())
-                        .draggable("project:\(project.id)") {
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredProjectId = project.id
+                            } else if hoveredProjectId == project.id {
+                                hoveredProjectId = nil
+                            }
+                        }
+                        .onDrag {
+                            let payload = "project:\(project.id)"
+                            draggingPayload = payload
+                            return NSItemProvider(object: payload as NSString)
+                        } preview: {
                             HStack(spacing: 6) {
                                 Image(systemName: "folder.fill")
                                     .foregroundStyle(accentCyan)
@@ -486,20 +621,6 @@ struct WorkspaceView: View {
                             .padding(.vertical, 5)
                             .background(bgHeader)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        .dropDestination(for: String.self) { items, _ in
-                            guard let payload = items.first else { return false }
-                            return handleSidebarDrop(
-                                payload: payload,
-                                targetProjectId: project.id,
-                                targetWorkerName: workers.first?.tmuxName
-                            )
-                        } isTargeted: { targeted in
-                            if targeted {
-                                dragTargetProjectId = project.id
-                            } else if dragTargetProjectId == project.id {
-                                dragTargetProjectId = nil
-                            }
                         }
                         .contextMenu {
                             Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
@@ -513,8 +634,8 @@ struct WorkspaceView: View {
                                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
                             }
                             Divider()
-                            Button("Remove Project", role: .destructive) {
-                                store.removeProject(id: project.id)
+                            Button("Close Project & Workers…", role: .destructive) {
+                                requestCloseProject(project)
                             }
                         }
 
@@ -525,6 +646,18 @@ struct WorkspaceView: View {
                         }
                     }
                     .padding(.bottom, 6)
+                    .contentShape(Rectangle())
+                    .onDrop(
+                        of: [.plainText, .text],
+                        delegate: SidebarDropDelegate(
+                            targetProjectId: project.id,
+                            targetWorkerName: workers.first?.tmuxName,
+                            draggingPayload: $draggingPayload,
+                            dragTargetProjectId: $dragTargetProjectId,
+                            dragTargetWorkerName: $dragTargetWorkerName,
+                            onDropPayload: handleSidebarDrop
+                        )
+                    )
                 }
 
                 let orphans = store.visibleWorkers.filter { sess in
@@ -732,7 +865,11 @@ struct WorkspaceView: View {
         .onTapGesture {
             store.selectSession(sess.tmuxName)
         }
-        .draggable("worker:\(sess.tmuxName)") {
+        .onDrag {
+            let payload = "worker:\(sess.tmuxName)"
+            draggingPayload = payload
+            return NSItemProvider(object: payload as NSString)
+        } preview: {
             HStack(spacing: 6) {
                 Text(sess.providerTag)
                     .font(typo.micro)
@@ -745,20 +882,17 @@ struct WorkspaceView: View {
             .background(bgHeader)
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
-        .dropDestination(for: String.self) { items, _ in
-            guard let payload = items.first else { return false }
-            return handleSidebarDrop(
-                payload: payload,
+        .onDrop(
+            of: [.plainText, .text],
+            delegate: SidebarDropDelegate(
                 targetProjectId: project?.id,
-                targetWorkerName: sess.tmuxName
+                targetWorkerName: sess.tmuxName,
+                draggingPayload: $draggingPayload,
+                dragTargetProjectId: $dragTargetProjectId,
+                dragTargetWorkerName: $dragTargetWorkerName,
+                onDropPayload: handleSidebarDrop
             )
-        } isTargeted: { targeted in
-            if targeted {
-                dragTargetWorkerName = sess.tmuxName
-            } else if dragTargetWorkerName == sess.tmuxName {
-                dragTargetWorkerName = nil
-            }
-        }
+        )
         .contextMenu {
             Button("Rename Worker…") {
                 store.selectSession(sess.tmuxName)

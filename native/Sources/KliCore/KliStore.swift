@@ -487,12 +487,23 @@ public final class KliStore {
     }
 
     public func removeProject(id: String) {
+        let projPath = projects.first(where: { $0.id == id })?.path
+        let closingSessions = sessions.filter {
+            $0.projectId == id || ($0.projectId == nil && projPath != nil && $0.projectPath == projPath)
+        }
+        let closingNames = Set(closingSessions.map(\.tmuxName))
+        if let active = activeSessionName, closingNames.contains(active) {
+            activeSessionName = nil
+        }
+        projects.removeAll { $0.id == id }
+        sessions.removeAll { closingNames.contains($0.tmuxName) }
         Task {
             do {
                 try await api.removeProject(id: id)
                 await refresh(reconcile: false)
             } catch {
                 lastError = error.localizedDescription
+                await refresh(reconcile: false)
             }
         }
     }
