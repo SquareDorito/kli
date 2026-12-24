@@ -525,144 +525,7 @@ struct WorkspaceView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(store.projects) { project in
-                    let workers = workersForProject(project)
-                    let isCollapsed = collapsedProjects.contains(project.id)
-                    let projectPorts = store.ports(forProject: project)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        if dragTargetProjectId == project.id {
-                            Rectangle()
-                                .fill(accentCyan)
-                                .frame(height: 2)
-                                .clipShape(Capsule())
-                                .padding(.horizontal, 6)
-                        }
-
-                        // Project Header (draggable to reorder projects)
-                        HStack(spacing: 5) {
-                            Button {
-                                toggleProjectCollapsed(project.id)
-                            } label: {
-                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .frame(width: 12)
-                            }
-                            .buttonStyle(.borderless)
-
-                            Text(project.displayName)
-                                .font(typo.font(delta: -1.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .help("Double-click to rename project")
-                                .onTapGesture(count: 2) {
-                                    aliasDraft = project.displayName
-                                    editingAliasProject = project
-                                }
-
-                            if isCollapsed && !workers.isEmpty {
-                                Text("\(workers.count)")
-                                    .font(typo.micro)
-                                    .foregroundStyle(.tertiary)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            ForEach(projectPorts.prefix(2), id: \.self) { port in
-                                Button(":\(port)") {
-                                    if let url = URL(string: "http://localhost:\(port)") {
-                                        NSWorkspace.shared.open(url)
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                                .font(typo.micro)
-                                .foregroundStyle(accentCyan)
-                                .help("Open http://localhost:\(port)")
-                            }
-
-                            if let branch = project.branch, !branch.isEmpty {
-                                Text(branch)
-                                    .font(typo.mono(delta: -3.0))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-
-                            if hoveredProjectId == project.id {
-                                Button {
-                                    requestCloseProject(project)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 16, height: 16)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Close project & all its workers")
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            if hovering {
-                                hoveredProjectId = project.id
-                            } else if hoveredProjectId == project.id {
-                                hoveredProjectId = nil
-                            }
-                        }
-                        .onDrag {
-                            let payload = "project:\(project.id)"
-                            draggingPayload = payload
-                            return NSItemProvider(object: payload as NSString)
-                        } preview: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(accentCyan)
-                                Text(project.displayName)
-                                    .font(typo.bodyMedium)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(bgHeader)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        .contextMenu {
-                            Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
-                            Button("Git & PR Inspector…") { store.showGitInspector = true }
-                            Button("Open Dev Tools…") { store.showDevToolsSheet = true }
-                            Button("Rename Project…") {
-                                aliasDraft = project.displayName
-                                editingAliasProject = project
-                            }
-                            Button("Reveal in Finder") {
-                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
-                            }
-                            Divider()
-                            Button("Close Project & Workers…", role: .destructive) {
-                                requestCloseProject(project)
-                            }
-                        }
-
-                        if !isCollapsed {
-                            ForEach(workers) { sess in
-                                workerRow(sess, project: project)
-                            }
-                        }
-                    }
-                    .padding(.bottom, 6)
-                    .contentShape(Rectangle())
-                    .onDrop(
-                        of: [.plainText, .text],
-                        delegate: SidebarDropDelegate(
-                            targetProjectId: project.id,
-                            targetWorkerName: workers.first?.tmuxName,
-                            draggingPayload: $draggingPayload,
-                            dragTargetProjectId: $dragTargetProjectId,
-                            dragTargetWorkerName: $dragTargetWorkerName,
-                            onDropPayload: handleSidebarDrop
-                        )
-                    )
+                    projectSection(project)
                 }
 
                 let orphans = store.visibleWorkers.filter { sess in
@@ -771,6 +634,189 @@ struct WorkspaceView: View {
         }
     }
 
+    private func projectSection(_ project: KliProject) -> some View {
+        let workers = workersForProject(project)
+        let isCollapsed = collapsedProjects.contains(project.id)
+        let projectPorts = store.ports(forProject: project)
+        let accent = projectAccentColor(project.color)
+
+        return VStack(alignment: .leading, spacing: 2) {
+            if dragTargetProjectId == project.id {
+                Rectangle()
+                    .fill(accentCyan)
+                    .frame(height: 2)
+                    .clipShape(Capsule())
+                    .padding(.horizontal, 6)
+            }
+
+            projectHeader(
+                project,
+                workers: workers,
+                isCollapsed: isCollapsed,
+                projectPorts: projectPorts
+            )
+
+            if !isCollapsed && !workers.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(workers) { sess in
+                        workerRow(sess, project: project)
+                    }
+                }
+                .padding(.leading, 20)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(accent.opacity(isDark ? 0.25 : 0.30))
+                        .frame(width: 1.5)
+                        .padding(.leading, 13)
+                        .padding(.vertical, 3)
+                }
+            }
+        }
+        .padding(.bottom, 8)
+        .contentShape(Rectangle())
+        .onDrop(
+            of: [.plainText, .text],
+            delegate: SidebarDropDelegate(
+                targetProjectId: project.id,
+                targetWorkerName: workers.first?.tmuxName,
+                draggingPayload: $draggingPayload,
+                dragTargetProjectId: $dragTargetProjectId,
+                dragTargetWorkerName: $dragTargetWorkerName,
+                onDropPayload: handleSidebarDrop
+            )
+        )
+    }
+
+    private func projectHeader(
+        _ project: KliProject,
+        workers: [KliSession],
+        isCollapsed: Bool,
+        projectPorts: [Int]
+    ) -> some View {
+        let isProjectHovered = hoveredProjectId == project.id
+        let folderColor = projectAccentColor(project.color)
+        let bgOpacity: Double = isProjectHovered
+            ? (isDark ? 0.07 : 0.05)
+            : (isDark ? 0.03 : 0.025)
+
+        return HStack(spacing: 5) {
+            Button {
+                toggleProjectCollapsed(project.id)
+            } label: {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 12, height: 12)
+            }
+            .buttonStyle(.borderless)
+
+            Image(systemName: "folder.fill")
+                .font(.system(size: 10.5))
+                .foregroundStyle(folderColor)
+
+            Text(project.displayName)
+                .font(typo.font(delta: -1.0, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.88))
+                .lineLimit(1)
+                .help("Double-click to rename project")
+                .onTapGesture(count: 2) {
+                    aliasDraft = project.displayName
+                    editingAliasProject = project
+                }
+
+            if isCollapsed && !workers.isEmpty {
+                Text("\(workers.count)")
+                    .font(typo.micro)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 0.5)
+                    .background(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                    .clipShape(Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            ForEach(projectPorts.prefix(2), id: \.self) { port in
+                Button(":\(port)") {
+                    if let url = URL(string: "http://localhost:\(port)") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(typo.micro)
+                .foregroundStyle(accentCyan)
+                .help("Open http://localhost:\(port)")
+            }
+
+            if let branch = project.branch, !branch.isEmpty {
+                Text(branch)
+                    .font(typo.mono(delta: -3.0))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+
+            Button {
+                requestCloseProject(project)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .opacity(isProjectHovered ? 0.85 : 0)
+            .allowsHitTesting(isProjectHovered)
+            .help("Close project & all its workers")
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.primary.opacity(bgOpacity))
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredProjectId = project.id
+            } else if hoveredProjectId == project.id {
+                hoveredProjectId = nil
+            }
+        }
+        .onDrag {
+            let payload = "project:\(project.id)"
+            draggingPayload = payload
+            return NSItemProvider(object: payload as NSString)
+        } preview: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(folderColor)
+                Text(project.displayName)
+                    .font(typo.bodyMedium)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(bgHeader)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .contextMenu {
+            Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
+            Button("Git & PR Inspector…") { store.showGitInspector = true }
+            Button("Open Dev Tools…") { store.showDevToolsSheet = true }
+            Button("Rename Project…") {
+                aliasDraft = project.displayName
+                editingAliasProject = project
+            }
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: project.path)
+            }
+            Divider()
+            Button("Close Project & Workers…", role: .destructive) {
+                requestCloseProject(project)
+            }
+        }
+    }
+
     private func workerRow(_ sess: KliSession, project: KliProject?) -> some View {
         let isActive = sess.tmuxName == store.activeSessionName
         let st = store.status(for: sess.tmuxName)
@@ -784,13 +830,14 @@ struct WorkspaceView: View {
             }
         }
 
+        let isWorkerHovered = hoveredWorkerName == sess.tmuxName
         return VStack(spacing: 1) {
             if dragTargetWorkerName == sess.tmuxName {
                 Rectangle()
                     .fill(accentCyan)
                     .frame(height: 2)
                     .clipShape(Capsule())
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
             }
 
             HStack(spacing: 6) {
@@ -798,6 +845,7 @@ struct WorkspaceView: View {
                     Image(systemName: "moon.fill")
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
+                        .frame(width: 8)
                 } else {
                     Circle()
                         .fill(statusColor(st))
@@ -837,26 +885,28 @@ struct WorkspaceView: View {
                     .foregroundStyle(accentCyan)
                 }
 
-                if hoveredWorkerName == sess.tmuxName {
-                    Button {
-                        killWorker(sess.tmuxName)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Kill worker (⌘W)")
+                Button {
+                    killWorker(sess.tmuxName)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .opacity(isWorkerHovered ? 0.85 : 0)
+                .allowsHitTesting(isWorkerHovered)
+                .help("Kill worker (⌘W)")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 26)
             .background(
-                isActive
-                    ? RoundedRectangle(cornerRadius: 6).fill(accentCyan.opacity(isDark ? 0.16 : 0.12))
-                    : nil
+                RoundedRectangle(cornerRadius: 6).fill(
+                    isActive
+                        ? accentCyan.opacity(isDark ? 0.16 : 0.12)
+                        : (isWorkerHovered ? Color.primary.opacity(isDark ? 0.05 : 0.04) : .clear)
+                )
             )
             .contentShape(Rectangle())
         }
@@ -1345,6 +1395,19 @@ struct WorkspaceView: View {
         }
         .padding(20)
         .frame(width: 340)
+    }
+
+    private func projectAccentColor(_ hex: String?) -> Color {
+        guard let raw = hex?.trimmingCharacters(in: CharacterSet(charactersIn: "# ")),
+              raw.count == 6,
+              let value = UInt64(raw, radix: 16)
+        else {
+            return accentCyan
+        }
+        let r = Double((value >> 16) & 0xFF) / 255.0
+        let g = Double((value >> 8) & 0xFF) / 255.0
+        let b = Double(value & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
     }
 
     private func statusColor(_ status: String) -> Color {
