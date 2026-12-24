@@ -554,6 +554,11 @@ struct WorkspaceView: View {
                                 .font(typo.font(delta: -1.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .help("Double-click to rename project")
+                                .onTapGesture(count: 2) {
+                                    aliasDraft = project.displayName
+                                    editingAliasProject = project
+                                }
 
                             if isCollapsed && !workers.isEmpty {
                                 Text("\(workers.count)")
@@ -626,8 +631,8 @@ struct WorkspaceView: View {
                             Button("New Worker Here…") { store.openNewWorker(projectId: project.id) }
                             Button("Git & PR Inspector…") { store.showGitInspector = true }
                             Button("Open Dev Tools…") { store.showDevToolsSheet = true }
-                            Button("Edit Alias…") {
-                                aliasDraft = project.alias ?? ""
+                            Button("Rename Project…") {
+                                aliasDraft = project.displayName
                                 editingAliasProject = project
                             }
                             Button("Reveal in Finder") {
@@ -1282,25 +1287,36 @@ struct WorkspaceView: View {
     }
 
     private func projectAliasSheet(for project: KliProject) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Edit Project Alias — \(project.name)")
+        let saveRename = {
+            let trimmed = aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextAlias = (trimmed.isEmpty || trimmed == project.name) ? "" : trimmed
+            store.updateProjectAlias(id: project.id, alias: nextAlias)
+            editingAliasProject = nil
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Rename Project")
                 .font(typo.headline)
-            TextField("Alias (leave blank to use folder name)", text: $aliasDraft)
+            Text(project.displayPath ?? project.path)
+                .font(typo.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            TextField("Display name (blank to reset to \(project.name))", text: $aliasDraft)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit {
-                    store.updateProjectAlias(id: project.id, alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines))
-                    editingAliasProject = nil
-                }
+                .onSubmit(saveRename)
             HStack {
+                if project.alias != nil && !(project.alias ?? "").isEmpty {
+                    Button("Reset") {
+                        store.updateProjectAlias(id: project.id, alias: "")
+                        editingAliasProject = nil
+                    }
+                }
                 Spacer()
                 Button("Cancel") { editingAliasProject = nil }
                     .keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    store.updateProjectAlias(id: project.id, alias: aliasDraft.trimmingCharacters(in: .whitespacesAndNewlines))
-                    editingAliasProject = nil
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                Button("Save", action: saveRename)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)
