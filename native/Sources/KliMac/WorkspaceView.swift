@@ -1524,11 +1524,11 @@ struct WorkspaceView: View {
                 .font(typo.font(delta: -2.0, weight: .semibold))
                 .foregroundStyle(.primary.opacity(0.8))
                 .fixedSize()
-            usageRing(pct: fiveHourPct, caption: "5h")
+            usageRing(pct: fiveHourPct, caption: "5h", resetText: fiveHourReset)
             Rectangle()
                 .fill(borderSubtle.opacity(0.9))
                 .frame(width: 1, height: 12)
-            usageRing(pct: weeklyPct, caption: "7d")
+            usageRing(pct: weeklyPct, caption: "7d", resetText: weeklyReset)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 3.5)
@@ -1542,7 +1542,7 @@ struct WorkspaceView: View {
         .help("\(label.uppercased()) quota — \(tip5) · \(tipW)")
     }
 
-    private func usageRing(pct: Double?, caption: String) -> some View {
+    private func usageRing(pct: Double?, caption: String, resetText: String? = nil) -> some View {
         let clamped = max(0, min(100, pct ?? 0))
         let ringColor: Color = {
             if pct == nil { return Color.secondary.opacity(0.3) }
@@ -1550,6 +1550,10 @@ struct WorkspaceView: View {
             if clamped >= 65 { return Color.orange }
             return Color(red: 0.25, green: 0.80, blue: 0.55)
         }()
+        let compactReset = resetText?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^(?:resets|in)\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: " ", with: "")
 
         return HStack(spacing: 4) {
             ZStack {
@@ -1571,9 +1575,16 @@ struct WorkspaceView: View {
                 .font(typo.mono(delta: -1.5))
                 .foregroundStyle(.primary.opacity(0.88))
                 .fixedSize()
+
+            if let compactReset, !compactReset.isEmpty {
+                Text("(\(compactReset))")
+                    .font(typo.mono(delta: -2.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
         }
         .fixedSize()
-        .help("\(caption): \(pct.map { "\(Int($0.rounded()))%" } ?? "Unavailable")")
+        .help("\(caption): \(pct.map { "\(Int($0.rounded()))%" } ?? "Unavailable")\(compactReset.map { " · resets in \($0)" } ?? "")")
     }
 
     private func formatResetMs(_ ms: Double?) -> String? {
